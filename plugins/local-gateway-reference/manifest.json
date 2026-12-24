@@ -1,0 +1,26 @@
+{
+  "id": "local-gateway-reference",
+  "name": "Local Gateway Broker Reference",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "tier": "code",
+  "runtime": "python",
+  "runs_on": "desktop",
+  "slots": [
+    "broker"
+  ],
+  "connector_spec": "connector.json",
+  "entrypoint_py": "plugin.py",
+  "permissions": [
+    "broker:local_gateway_reference",
+    "network:loopback_only"
+  ],
+  "network": true,
+  "allowed_hosts": [
+    "127.0.0.1"
+  ],
+  "ai_execution": false,
+  "description": "Clean-room reference template showing how to connect TradeLocal's Trading Panel to a local loopback broker gateway (127.0.0.1 only) with human-in-the-loop order confirmation."
+}

@@ -1,0 +1,22 @@
+{
+  "id": "trader-review-prompts",
+  "name": "Trader Review Prompts",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "tier": "declarative",
+  "runtime": "declarative",
+  "runs_on": "desktop",
+  "slots": [
+    "ai_pack"
+  ],
+  "prompt_spec": "prompts.json",
+  "permissions": [
+    "read:ledger_readonly"
+  ],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "3 grounded local-AI review templates (Pre-Market Game Plan, Post-Session Debrief, Tilt & Rule-Break Check) powered strictly by your local SQLite trade ledger."
+}

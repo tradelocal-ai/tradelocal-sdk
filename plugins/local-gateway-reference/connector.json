@@ -1,0 +1,8 @@
+{
+  "broker_id": "local_gateway_ref",
+  "name": "Local Gateway Reference (127.0.0.1)",
+  "mode": "local_gateway",
+  "description": "Clean-room loopback reference connector for building custom local broker gateways.",
+  "supports_brackets": true,
+  "supports_replay": false
+}

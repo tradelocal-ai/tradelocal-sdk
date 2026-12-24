@@ -31,9 +31,21 @@ PLUGIN_HOOK_SLOTS: tuple[str, ...] = (
     "broker_connector",
 )
 
+CANONICAL_PLUGIN_SOCKETS: tuple[str, ...] = (
+    "indicator",
+    "panel",
+    "data",
+    "broker",
+    "ai_pack",
+)
+
+ALLOWED_MANIFEST_SLOTS: frozenset[str] = frozenset(PLUGIN_HOOK_SLOTS) | frozenset(CANONICAL_PLUGIN_SOCKETS)
 PLUGIN_TIERS: frozenset[str] = frozenset({"declarative", "code"})
+PLUGIN_RUNTIMES: frozenset[str] = frozenset({"declarative", "js", "python"})
+PLUGIN_RUNS_ON: frozenset[str] = frozenset({"web_desktop", "desktop"})
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$")
+SECRET_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 SKIP_DIRS: frozenset[str] = frozenset({".git", "__pycache__", ".pytest_cache", "data"})
 TEXT_SUFFIXES: frozenset[str] = frozenset({".py", ".js", ".json", ".md", ".txt", ".yml", ".yaml"})
 
@@ -105,7 +117,7 @@ def validate_manifest(manifest: dict[str, Any], *, plugin_dir: Path | None = Non
     norm_slots: list[str] = []
     for s in slots:
         sname = str(s).strip()
-        if sname not in PLUGIN_HOOK_SLOTS:
+        if sname not in ALLOWED_MANIFEST_SLOTS:
             raise ValueError(f"Unsupported hook slot {sname!r}.")
         if sname not in norm_slots:
             norm_slots.append(sname)
@@ -128,18 +140,33 @@ def validate_manifest(manifest: dict[str, Any], *, plugin_dir: Path | None = Non
     if network_flag and not allowed_hosts:
         raise ValueError("Plugins with 'network': true must declare exact 'allowed_hosts'.")
 
+    required_secrets_raw = manifest.get("required_secrets", [])
+    if not isinstance(required_secrets_raw, list):
+        raise ValueError("'required_secrets' must be a list of secret key names.")
+    for sk in required_secrets_raw:
+        skey = str(sk).strip().upper()
+        if skey and not SECRET_KEY_RE.match(skey):
+            raise ValueError(f"Invalid required_secret key name {sk!r}.")
+
     entry_py = manifest.get("entrypoint_py")
     entry_ui = manifest.get("entrypoint_ui")
-    if tier == "declarative" and entry_py:
-        raise ValueError("Tier A declarative plugins may not define 'entrypoint_py'.")
-    if tier == "code" and not entry_py and not entry_ui:
-        raise ValueError("Tier B code plugins must define 'entrypoint_py' and/or 'entrypoint_ui'.")
+    entry_ind = manifest.get("entrypoint_indicator")
+    if tier == "declarative" and (entry_py or entry_ui or entry_ind):
+        raise ValueError("Tier A declarative plugins may not define 'entrypoint_py', 'entrypoint_ui', or 'entrypoint_indicator'.")
+    if tier == "code" and not entry_py and not entry_ui and not entry_ind:
+        raise ValueError("Tier B code plugins must define 'entrypoint_py', 'entrypoint_ui', and/or 'entrypoint_indicator'.")
+
+    if manifest.get("runtime") is not None and str(manifest["runtime"]).strip().lower() not in PLUGIN_RUNTIMES:
+        raise ValueError(f"Invalid runtime {manifest['runtime']!r}.")
+    if manifest.get("runs_on") is not None and str(manifest["runs_on"]).strip().lower() not in PLUGIN_RUNS_ON:
+        raise ValueError(f"Invalid runs_on {manifest['runs_on']!r}.")
 
     if plugin_dir is not None:
         base = plugin_dir.resolve()
         for key in (
             "entrypoint_py",
             "entrypoint_ui",
+            "entrypoint_indicator",
             "adapter_spec",
             "prompt_spec",
             "model_spec",

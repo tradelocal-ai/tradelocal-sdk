@@ -50,6 +50,21 @@
         "code"
       ]
     },
+    "runtime": {
+      "type": "string",
+      "enum": [
+        "declarative",
+        "js",
+        "python"
+      ]
+    },
+    "runs_on": {
+      "type": "string",
+      "enum": [
+        "web_desktop",
+        "desktop"
+      ]
+    },
     "slots": {
       "type": "array",
       "minItems": 1,
@@ -57,6 +72,11 @@
       "items": {
         "type": "string",
         "enum": [
+          "indicator",
+          "panel",
+          "data",
+          "broker",
+          "ai_pack",
           "broker_csv_adapter",
           "data_provider",
           "chart_study",
@@ -75,6 +95,12 @@
       ]
     },
     "entrypoint_ui": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "entrypoint_indicator": {
       "type": [
         "string",
         "null"
@@ -123,6 +149,14 @@
       },
       "default": []
     },
+    "required_secrets": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Z][A-Z0-9_]{1,63}$"
+      },
+      "default": []
+    },
     "network": {
       "type": "boolean",
       "default": false
@@ -155,6 +189,12 @@
       "then": {
         "properties": {
           "entrypoint_py": {
+            "type": "null"
+          },
+          "entrypoint_ui": {
+            "type": "null"
+          },
+          "entrypoint_indicator": {
             "type": "null"
           }
         }
@@ -190,6 +230,17 @@
             ],
             "properties": {
               "entrypoint_ui": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          {
+            "required": [
+              "entrypoint_indicator"
+            ],
+            "properties": {
+              "entrypoint_indicator": {
                 "type": "string",
                 "minLength": 1
               }

@@ -1,0 +1,35 @@
+"""CLI entrypoint for `python3 -m tradelocal_sdk <validate|test> ...`."""
+
+from __future__ import annotations
+
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or args[0] in {"-h", "--help"}:
+        print(
+            "TradeLocal Plugin SDK CLI\n"
+            "Usage:\n"
+            "  python3 -m tradelocal_sdk test <plugin_dir> [--all] [--json]\n"
+            "  python3 -m tradelocal_sdk validate <plugin_dir> [--all] [--json]"
+        )
+        return 0
+    cmd = args[0].strip().lower()
+    rest = args[1:]
+    if cmd == "test":
+        from tradelocal_sdk.tester import main as tester_main
+
+        return tester_main(rest)
+    if cmd == "validate":
+        from tradelocal_sdk.validator import main as validator_main
+
+        return validator_main(rest)
+    # Default shortcut: treat path directly as validate
+    from tradelocal_sdk.validator import main as validator_main
+
+    return validator_main(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

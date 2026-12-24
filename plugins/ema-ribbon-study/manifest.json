@@ -1,0 +1,22 @@
+{
+  "id": "ema-ribbon-study",
+  "name": "EMA Ribbon (9 / 21 / 50)",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "tier": "code",
+  "runtime": "js",
+  "runs_on": "web_desktop",
+  "slots": [
+    "indicator"
+  ],
+  "entrypoint_indicator": "indicator.js",
+  "permissions": [
+    "read:chart_bars"
+  ],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Universal JavaScript 9 / 21 / 50 Exponential Moving Average ribbon with trend-stack shift markers. Runs identically on Web Charts and Desktop with zero network calls."
+}

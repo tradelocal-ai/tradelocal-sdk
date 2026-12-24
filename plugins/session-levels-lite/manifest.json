@@ -1,0 +1,24 @@
+{
+  "id": "session-levels-lite",
+  "name": "Session Levels (PDH / PDL / OR)",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "tier": "code",
+  "runtime": "js",
+  "runs_on": "web_desktop",
+  "slots": [
+    "indicator",
+    "panel"
+  ],
+  "entrypoint_indicator": "indicator.js",
+  "entrypoint_ui": "panel.js",
+  "permissions": [
+    "read:chart_bars"
+  ],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Universal JavaScript indicator and side panel plotting Prior Day High (PDH), Prior Day Low (PDL), Prior Day Close (PDC), Today Open, and Opening Range box across Web and Desktop."
+}

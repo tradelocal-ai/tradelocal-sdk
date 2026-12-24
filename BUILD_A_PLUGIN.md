@@ -1,39 +1,42 @@
-# Build a Plugin with `tradelocal-sdk` (Plugin SDK v1)
+# Build a Plugin with `tradelocal-sdk` (5 Clean Sockets)
 
-TradeLocal.ai supports a two-tier plugin architecture inspired by **Obsidian** (Restricted Mode ON by default) and **Datasette** (simple hook registration).
+TradeLocal.ai plugins plug into **5 clean, versioned sockets** with a strict trust boundary and crash isolation so a broken plugin can never crash Core charts or corrupt `data/trading.db`.
 
-## Two-Tier Security Model
+## The 5 Sockets
 
-| Tier | `"tier"` | Runs in Restricted Mode? | What It Ships |
-| :--- | :--- | :---: | :--- |
-| **Tier A — Declarative** | `"declarative"` | Yes (Safe by default) | Pure JSON specs (`adapter.json`, prompt packs, static models). Zero arbitrary code execution. |
-| **Tier B — Code** | `"code"` | No (Explicit opt-in) | Python (`plugin.py`) + optional ES module UI (`ui.js`). Disabled by default until user opts in. |
+1. **`indicator` (Universal JS — Runs on Web + Desktop):**
+   - Declare `"slots": ["indicator"]`, `"runtime": "js"`, `"entrypoint_indicator": "indicator.js"`.
+   - Export `compute(bars, params, ctx)` returning `{ series, lines, zones, markers, summary }`.
+   - Reference: [`plugins/ema-ribbon-study/`](plugins/ema-ribbon-study/).
+2. **`panel` (Universal JS — Runs on Web + Desktop):**
+   - Declare `"slots": ["panel"]`, `"runtime": "js"`, `"entrypoint_ui": "panel.js"`.
+   - Export `mount(container, ctx)` receiving `{ host, getBars, getSymbol, getTimeframe, esc, getSetting, setSetting, showToast }`.
+   - Reference: [`plugins/session-levels-lite/`](plugins/session-levels-lite/).
+3. **`data` (Local Python — Desktop):**
+   - Declare `"slots": ["data"]` (or `"data_provider"` / `"event_source"`), `"entrypoint_py": "plugin.py"`.
+   - Register via `ctx.register_hook("data", ...)` or `ctx.register_event_source(...)`.
+   - Route ALL outbound calls through `ctx.http_get(url)` with exact hostnames in `"allowed_hosts"`. Read keys via `ctx.get_secret("KEY_NAME")`.
+   - References: [`plugins/tradelocal-news-calendar/`](plugins/tradelocal-news-calendar/), [`plugins/tradelocal-edgar-events/`](plugins/tradelocal-edgar-events/).
+4. **`broker` (Local Python — Desktop Loopback):**
+   - Declare `"slots": ["broker"]`, `"connector_spec": "connector.json"`, `"entrypoint_py": "plugin.py"`, `"ai_execution": false`.
+   - Register via `ctx.register_broker_connector({...})` with lifecycle callbacks (`on_connect`, `on_disconnect`, `on_submit`, `on_cancel`, `on_update`).
+   - Reference: [`plugins/local-gateway-reference/`](plugins/local-gateway-reference/).
+5. **`ai_pack` (Declarative JSON — Zero Code):**
+   - Declare `"tier": "declarative"`, `"slots": ["ai_pack"]`, `"prompt_spec": "prompts.json"`.
+   - Pure JSON read-only SQLite review templates using `{{ledger_summary_json}}` and `{{session_aggregates_json}}`.
+   - Reference: [`plugins/trader-review-prompts/`](plugins/trader-review-prompts/).
 
-## The 8 Extension Hooks
+## Two-Layer Trust Boundary
 
-1. `broker_csv_adapter` — Broker CSV parsers, column mappings, and fee tables.
-2. `data_provider` — Custom OHLCV, filing, or macro fetchers using `ctx.http_get(url)` and `ctx.get_secret(key)`.
-3. `chart_study` — Deterministic indicator/overlay computations (`compute(symbol=, timeframe=, candles=, params=)`).
-4. `screener_rule` — Deterministic fundamental or trend rules.
-5. `ai_prompt_pack` — Read-only local `Ollama` audit prompt templates.
-6. `workspace_panel` — Optional sidebar tab or panel backed by ES module UI.
-7. `event_source` — Chart timeline markers registered via `ctx.register_event_source()`.
-8. `broker_connector` — Local user-owned broker or paper gateway callbacks inside `plugins_local/` via `ctx.register_broker_connector()`.
+- **Official Verified Free Plugins:** Offline Universal JS indicators/panels and declarative specs run safely out of the box even while Restricted Mode is ON.
+- **Community & Local Plugins (`plugins_local/`):** Tier A declarative JSON runs safely by default. Tier B code plugins (Python/JS) stay blocked while Restricted Mode is ON until you opt in explicitly.
 
-## Manifest Requirements (`schemas/manifest.schema.json`)
+## Mandatory Self-Test (For Humans & AI Assistants)
 
-- Required fields: `id`, `name`, `version`, `min_app_version`, `author`, `license`, `tier`, `slots`
-- `id`: lowercase kebab-case slug (`^[a-z0-9][a-z0-9-]{1,62}$`)
-- `version`: semantic version (`1.0.0`)
-- `ai_execution`: **must be `false`**
-- `network`: if `true`, `allowed_hosts` must declare exact hostnames (no wildcards, schemes, or paths)
-- `tier == "declarative"`: may NOT define `entrypoint_py`
-- `tier == "code"`: must define `entrypoint_py` and/or `entrypoint_ui`
-
-## Validate Your Plugin
+Before installing or sharing any plugin, run:
 
 ```bash
-python3 -m tradelocal_sdk.validator plugins/my-plugin --json
+python3 -m tradelocal_sdk test ./path/to/my-plugin --json
 ```
 
-Pass criteria: `"passed": true`, zero findings, valid manifest schema, `ai_execution: false`, zero obfuscation calls, and outbound HTTP routed strictly through `ctx.http_get()`.
+Pass criteria: `"passed": true`, zero compliance/AST findings, zero `core.*` imports, `"ai_execution": false`, and live execution passing against 120 fixture bars.
