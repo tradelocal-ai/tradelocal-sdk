@@ -28,11 +28,11 @@ python3 -m tradelocal_sdk.validator plugins/example-chart-study --json
 | `schemas/manifest.schema.json` | JSON Schema Draft 2020-12 for Plugin SDK v1 `manifest.json` |
 | `schemas/adapter.schema.json` | JSON Schema Draft 2020-12 for Tier A declarative broker CSV `adapter.json` |
 | `tradelocal_sdk/validator.py` | Standalone pure-stdlib PEP 723 CLI validator (`--json`) |
-| `plugins/` | 10 official starter plugins + `example-chart-study` EMA/SMA ribbon reference |
+| `plugins/` | 8 essential official starter plugins (6 broker CSV adapters + News Calendar + SEC EDGAR) + `example-chart-study` EMA/SMA ribbon reference |
 | `tests/test_sdk.py` | Automated validation, execution, and clean-boundary tests |
 
-## Note on BYOK Host Runtime
+## Reading Personal API Keys Safely (`ctx.get_secret`)
 
-`plugins/tradelocal-data-byok/` demonstrates reading personal API keys from the TradeLocal.ai host runtime (`core.secrets.get_secret_value`) without touching `data/trading.db`. It executes inside the TradeLocal.ai desktop host, while all pure-JSON Tier A adapters, `example-chart-study`, and public data/event plugins use pure Python 3.11+ standard library only.
+Built-in free and BYOK market data feeds run directly inside TradeLocal Core. Custom local plugins that need personal API keys can read them strictly via `ctx.get_secret("MY_API_KEY")` (backed by `.env` or `0600` `data/secrets.local.json`, never `data/trading.db`) without ever importing private `core.*` modules. All pure-JSON Tier A adapters, `example-chart-study`, and event plugins use pure Python 3.11+ standard library only.
 
 Contact: `TradeLocal.ai <hello@tradelocal.ai>`.

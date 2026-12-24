@@ -23,7 +23,7 @@ def test_sdk_contains_zero_core_or_private_directories() -> None:
 
 def test_all_starter_plugins_validate_cleanly() -> None:
     plugin_dirs = [p for p in sorted(PLUGINS_DIR.iterdir()) if p.is_dir() and (p / "manifest.json").is_file()]
-    assert len(plugin_dirs) >= 11
+    assert len(plugin_dirs) >= 9
     for pdir in plugin_dirs:
         report = validate_plugin(pdir)
         assert report["passed"] is True, f"{pdir.name} failed: {report['findings']}"

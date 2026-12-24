@@ -9,15 +9,16 @@ TradeLocal.ai supports a two-tier plugin architecture inspired by **Obsidian** (
 | **Tier A — Declarative** | `"declarative"` | Yes (Safe by default) | Pure JSON specs (`adapter.json`, prompt packs, static models). Zero arbitrary code execution. |
 | **Tier B — Code** | `"code"` | No (Explicit opt-in) | Python (`plugin.py`) + optional ES module UI (`ui.js`). Disabled by default until user opts in. |
 
-## The 7 Extension Hooks
+## The 8 Extension Hooks
 
 1. `broker_csv_adapter` — Broker CSV parsers, column mappings, and fee tables.
-2. `data_provider` — Opt-in OHLCV, filing, or macro fetchers using `ctx.http_get(url)`.
+2. `data_provider` — Custom OHLCV, filing, or macro fetchers using `ctx.http_get(url)` and `ctx.get_secret(key)`.
 3. `chart_study` — Deterministic indicator/overlay computations (`compute(symbol=, timeframe=, candles=, params=)`).
 4. `screener_rule` — Deterministic fundamental or trend rules.
 5. `ai_prompt_pack` — Read-only local `Ollama` audit prompt templates.
-6. `portfolio_model` — Custom allocation models or drawdown curves.
-7. `workspace_panel` — Optional sidebar tab or panel backed by ES module UI.
+6. `workspace_panel` — Optional sidebar tab or panel backed by ES module UI.
+7. `event_source` — Chart timeline markers registered via `ctx.register_event_source()`.
+8. `broker_connector` — Local user-owned broker or paper gateway callbacks inside `plugins_local/` via `ctx.register_broker_connector()`.
 
 ## Manifest Requirements (`schemas/manifest.schema.json`)
 

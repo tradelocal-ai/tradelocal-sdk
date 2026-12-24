@@ -26,8 +26,9 @@ PLUGIN_HOOK_SLOTS: tuple[str, ...] = (
     "chart_study",
     "screener_rule",
     "ai_prompt_pack",
-    "portfolio_model",
     "workspace_panel",
+    "event_source",
+    "broker_connector",
 )
 
 PLUGIN_TIERS: frozenset[str] = frozenset({"declarative", "code"})
