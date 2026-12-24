@@ -33,11 +33,13 @@ def test_all_starter_plugins_validate_cleanly() -> None:
 
 
 def test_projectx_starter_plugin_description_is_neutral() -> None:
-    manifest = json.loads((PLUGINS_DIR / "broker-topstepx" / "manifest.json").read_text(encoding="utf-8"))
-    adapter = json.loads((PLUGINS_DIR / "broker-topstepx" / "adapter.json").read_text(encoding="utf-8"))
+    manifest = json.loads((PLUGINS_DIR / "broker-projectx" / "manifest.json").read_text(encoding="utf-8"))
+    adapter = json.loads((PLUGINS_DIR / "broker-projectx" / "adapter.json").read_text(encoding="utf-8"))
+    assert manifest["id"] == "broker-projectx"
     assert "ProjectX" in manifest["description"]
     assert "Topstep" not in manifest["description"]
     assert adapter["display_name"] == "ProjectX"
+    assert adapter["broker_key"] == "projectx"
 
 
 def test_example_chart_study_computes_ribbon() -> None:
@@ -126,3 +128,32 @@ def test_validator_rejects_obfuscation_and_ungated_network(tmp_path: Path) -> No
     assert res["passed"] is False
     assert "obfuscation_dyn_exec" in rules
     assert "ungated_network_call" in rules
+
+
+def test_validator_rejects_private_core_imports(tmp_path: Path) -> None:
+    pdir = tmp_path / "core-leak"
+    pdir.mkdir()
+    (pdir / "plugin.py").write_text("from core.secrets import get_secret_value\ndef register(ctx):\n    pass\n", encoding="utf-8")
+    (pdir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "id": "core-leak",
+                "name": "Core Leak",
+                "version": "1.0.0",
+                "min_app_version": "1.0.0",
+                "author": "Test",
+                "license": "MIT",
+                "tier": "code",
+                "slots": ["chart_study"],
+                "entrypoint_py": "plugin.py",
+                "network": False,
+                "allowed_hosts": [],
+                "ai_execution": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    res = validate_plugin(pdir)
+    rules = {f["rule"] for f in res["findings"]}
+    assert res["passed"] is False
+    assert "plugin_core_import" in rules

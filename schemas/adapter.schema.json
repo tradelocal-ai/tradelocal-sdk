@@ -14,7 +14,7 @@
       "type": "string",
       "enum": [
         "standard",
-        "topstepx_trades_or_orders",
+        "projectx_trades_or_orders",
         "ibkr_activity_or_flex",
         "schwab_preamble",
         "tradingview_broker_or_strategy"

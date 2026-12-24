@@ -194,6 +194,18 @@ def _scan_python_ast(source: str, rel_path: str) -> list[ValidationFinding]:
             ln = getattr(node, "lineno", 1)
             excerpt = lines[ln - 1].strip()[:160] if 0 < ln <= len(lines) else _call_name(node)
             findings.append(ValidationFinding("network_security", "ungated_network_call", rel_path, ln, excerpt))
+        elif isinstance(node, ast.ImportFrom) and node.module and (
+            node.module == "core" or node.module.startswith("core.")
+        ):
+            ln = getattr(node, "lineno", 1)
+            excerpt = lines[ln - 1].strip()[:160] if 0 < ln <= len(lines) else f"from {node.module}"
+            findings.append(ValidationFinding("plugin_boundary", "plugin_core_import", rel_path, ln, excerpt))
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "core" or alias.name.startswith("core."):
+                    ln = getattr(node, "lineno", 1)
+                    excerpt = lines[ln - 1].strip()[:160] if 0 < ln <= len(lines) else f"import {alias.name}"
+                    findings.append(ValidationFinding("plugin_boundary", "plugin_core_import", rel_path, ln, excerpt))
     return findings
 
 

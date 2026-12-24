@@ -1,14 +1,10 @@
 {
-  "format": "topstepx_trades_or_orders",
-  "broker_key": "topstepx",
+  "format": "projectx_trades_or_orders",
+  "broker_key": "projectx",
   "display_name": "ProjectX",
   "default_explicit_type": "future",
   "default_tz": "America/Chicago",
   "supports_paste": true,
   "supports_fee_schedule": true,
-  "status_allowlist": [
-    "filled",
-    "complete",
-    "executed"
-  ]
+  "status_allowlist": ["filled", "complete", "executed"]
 }

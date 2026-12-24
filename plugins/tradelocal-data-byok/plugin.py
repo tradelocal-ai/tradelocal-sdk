@@ -12,13 +12,11 @@ import json
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from core.secrets import get_secret_value
-
 
 def register(ctx: Any) -> None:
     def fetch_alpaca(*, symbol: str, timeframe: str = "1D", limit: int = 200) -> list[dict[str, Any]]:
-        api_key, _ = get_secret_value("ALPACA_API_KEY", db_path=ctx.db_path)
-        api_secret, _ = get_secret_value("ALPACA_API_SECRET", db_path=ctx.db_path)
+        api_key = ctx.get_secret("ALPACA_API_KEY")
+        api_secret = ctx.get_secret("ALPACA_API_SECRET")
         if not api_key or not api_secret:
             raise ValueError("Configure ALPACA_API_KEY & ALPACA_API_SECRET in Plugins -> Data Providers first.")
         tf_map = {"1m": "1Min", "5m": "5Min", "15m": "15Min", "1H": "1Hour", "4H": "4Hour", "1D": "1Day"}
@@ -50,7 +48,7 @@ def register(ctx: Any) -> None:
         return bars
 
     def fetch_tiingo(*, symbol: str, timeframe: str = "1D", limit: int = 250) -> list[dict[str, Any]]:
-        api_key, _ = get_secret_value("TIINGO_API_KEY", db_path=ctx.db_path)
+        api_key = ctx.get_secret("TIINGO_API_KEY")
         if not api_key:
             raise ValueError("Configure TIINGO_API_KEY in Plugins -> Data Providers first.")
         start_d = (datetime.now(timezone.utc) - timedelta(days=max(90, int(limit) * 2))).strftime("%Y-%m-%d")
