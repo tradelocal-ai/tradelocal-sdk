@@ -1,0 +1,23 @@
+{
+  "id": "broker-ninjatrader",
+  "name": "NinjaTrader Executions CSV Adapter",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "tier": "declarative",
+  "slots": [
+    "broker_csv_adapter"
+  ],
+  "entrypoint_py": null,
+  "entrypoint_ui": null,
+  "adapter_spec": "adapter.json",
+  "permissions": [
+    "read:csv",
+    "write:local_trades"
+  ],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Reads historical NinjaTrader Executions CSV exports cleanly offline."
+}

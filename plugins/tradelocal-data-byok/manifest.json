@@ -1,0 +1,32 @@
+{
+  "id": "tradelocal-data-byok",
+  "name": "Free-Key BYOK Data Pack (Alpaca, Tiingo, Databento, Massive, Twelve Data, FRED)",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "tier": "code",
+  "slots": [
+    "data_provider"
+  ],
+  "entrypoint_py": "plugin.py",
+  "entrypoint_ui": null,
+  "permissions": [
+    "network:byok_market_data",
+    "write:local_bars"
+  ],
+  "network": true,
+  "allowed_hosts": [
+    "data.alpaca.markets",
+    "api.tiingo.com",
+    "api.massive.com",
+    "api.polygon.io",
+    "api.twelvedata.com",
+    "hist.databento.com",
+    "api.stlouisfed.org",
+    "public-api.birdeye.so",
+    "api.jup.ag"
+  ],
+  "ai_execution": false,
+  "description": "Opt-in personal API key connectors for US Stocks & ETFs (Alpaca Basic, Tiingo Starter, Massive, Twelve Data), official CME Futures history (Databento $125 credit), FRED macro, and deep DEX history."
+}

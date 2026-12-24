@@ -1,0 +1,20 @@
+{
+  "format": "standard",
+  "broker_key": "ninjatrader",
+  "display_name": "NinjaTrader",
+  "default_explicit_type": null,
+  "default_tz": "America/New_York",
+  "supports_paste": false,
+  "supports_fee_schedule": true,
+  "status_allowlist": [],
+  "columns": {
+    "symbol": ["Instrument", "Symbol"],
+    "side": ["Action", "Market pos.", "Side"],
+    "qty": ["Quantity", "Qty"],
+    "price": ["Price", "Entry price", "Avg price"],
+    "timestamp": ["Time", "Timestamp", "Entry time"],
+    "fee": ["Commission", "Fee", "Fees"],
+    "exec_id": ["ID", "Execution ID", "Order ID"],
+    "status": ["Status"]
+  }
+}

@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tradelocal.ai/schemas/broker-csv-adapter.v1.schema.json",
+  "title": "TradeLocal Declarative Broker CSV Adapter Spec v1",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "format",
+    "broker_key",
+    "display_name"
+  ],
+  "properties": {
+    "format": {
+      "type": "string",
+      "enum": [
+        "standard",
+        "topstepx_trades_or_orders",
+        "ibkr_activity_or_flex",
+        "schwab_preamble",
+        "tradingview_broker_or_strategy"
+      ]
+    },
+    "broker_key": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$"
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "default_explicit_type": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "future",
+        "stock",
+        "etf",
+        "option",
+        "crypto",
+        "forex",
+        null
+      ]
+    },
+    "default_tz": {
+      "type": "string",
+      "default": "America/New_York"
+    },
+    "supports_paste": {
+      "type": "boolean",
+      "default": false
+    },
+    "supports_fee_schedule": {
+      "type": "boolean",
+      "default": false
+    },
+    "status_allowlist": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "columns": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "properties": {
+        "symbol": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "side": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "qty": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "price": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "timestamp": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fee": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "exec_id": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

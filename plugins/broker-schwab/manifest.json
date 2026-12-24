@@ -1,0 +1,23 @@
+{
+  "id": "broker-schwab",
+  "name": "Charles Schwab CSV Adapter",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "tier": "declarative",
+  "slots": [
+    "broker_csv_adapter"
+  ],
+  "entrypoint_py": null,
+  "entrypoint_ui": null,
+  "adapter_spec": "adapter.json",
+  "permissions": [
+    "read:csv",
+    "write:local_trades"
+  ],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Strips Schwab account banner headers and parses stocks, ETFs, futures, and options transactions."
+}

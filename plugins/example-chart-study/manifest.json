@@ -1,0 +1,21 @@
+{
+  "id": "example-chart-study",
+  "name": "Example EMA/SMA Ribbon Study",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "tier": "code",
+  "slots": [
+    "chart_study"
+  ],
+  "entrypoint_py": "plugin.py",
+  "entrypoint_ui": null,
+  "permissions": [
+    "read:local_bars"
+  ],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Reference Tier B chart_study plugin computing a deterministic fast EMA / mid EMA / slow SMA ribbon with zero network calls."
+}

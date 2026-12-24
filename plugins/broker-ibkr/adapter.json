@@ -1,0 +1,9 @@
+{
+  "format": "ibkr_activity_or_flex",
+  "broker_key": "ibkr",
+  "display_name": "Interactive Brokers (Flex + Activity)",
+  "default_explicit_type": null,
+  "default_tz": "America/New_York",
+  "supports_paste": false,
+  "supports_fee_schedule": false
+}

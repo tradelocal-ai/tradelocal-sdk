@@ -1,0 +1,20 @@
+{
+  "format": "standard",
+  "broker_key": "tradovate",
+  "display_name": "Tradovate (Fees + TZ)",
+  "default_explicit_type": "future",
+  "default_tz": "America/New_York",
+  "supports_paste": false,
+  "supports_fee_schedule": true,
+  "status_allowlist": ["filled", "complete", "executed"],
+  "columns": {
+    "symbol": ["Contract", "Symbol", "Product"],
+    "side": ["B/S", "Side", "Action"],
+    "qty": ["Filled Qty", "Quantity", "Qty"],
+    "price": ["Avg Fill Price", "Price", "Fill Price"],
+    "timestamp": ["Fill Time", "Timestamp", "Time", "Date"],
+    "fee": ["Commission", "Fee", "Fees"],
+    "exec_id": ["Fill ID", "Execution ID", "Order ID"],
+    "status": ["Status"]
+  }
+}

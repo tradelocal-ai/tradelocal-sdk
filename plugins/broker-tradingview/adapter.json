@@ -1,0 +1,9 @@
+{
+  "format": "tradingview_broker_or_strategy",
+  "broker_key": "tradingview",
+  "display_name": "TradingView (Broker + Strategy)",
+  "default_explicit_type": null,
+  "default_tz": "America/New_York",
+  "supports_paste": false,
+  "supports_fee_schedule": false
+}

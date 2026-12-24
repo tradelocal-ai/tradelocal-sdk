@@ -1,0 +1,223 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tradelocal.ai/schemas/plugin-manifest.v1.schema.json",
+  "title": "TradeLocal Plugin SDK v1 Manifest",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "id",
+    "name",
+    "version",
+    "min_app_version",
+    "author",
+    "license",
+    "tier",
+    "slots"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,62}$",
+      "description": "Lowercase kebab-case plugin identifier."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9.-]+)?$"
+    },
+    "min_app_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "author": {
+      "type": "string",
+      "minLength": 1
+    },
+    "license": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string"
+    },
+    "tier": {
+      "type": "string",
+      "enum": [
+        "declarative",
+        "code"
+      ]
+    },
+    "slots": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "broker_csv_adapter",
+          "data_provider",
+          "chart_study",
+          "screener_rule",
+          "ai_prompt_pack",
+          "portfolio_model",
+          "workspace_panel"
+        ]
+      }
+    },
+    "entrypoint_py": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "entrypoint_ui": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "adapter_spec": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "prompt_spec": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "model_spec": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "study_spec": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "screener_spec": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "connector_spec": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "permissions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "network": {
+      "type": "boolean",
+      "default": false
+    },
+    "allowed_hosts": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9.-]+(:\\d+)?$"
+      },
+      "default": []
+    },
+    "ai_execution": {
+      "const": false,
+      "default": false
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "tier": {
+            "const": "declarative"
+          }
+        },
+        "required": [
+          "tier"
+        ]
+      },
+      "then": {
+        "properties": {
+          "entrypoint_py": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "tier": {
+            "const": "code"
+          }
+        },
+        "required": [
+          "tier"
+        ]
+      },
+      "then": {
+        "anyOf": [
+          {
+            "required": [
+              "entrypoint_py"
+            ],
+            "properties": {
+              "entrypoint_py": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          {
+            "required": [
+              "entrypoint_ui"
+            ],
+            "properties": {
+              "entrypoint_ui": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "network": {
+            "const": true
+          }
+        },
+        "required": [
+          "network"
+        ]
+      },
+      "then": {
+        "required": [
+          "allowed_hosts"
+        ],
+        "properties": {
+          "allowed_hosts": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ]
+}
