@@ -7,7 +7,7 @@
   "license": "MIT",
   "tier": "code",
   "slots": [
-    "data_provider"
+    "event_source"
   ],
   "entrypoint_py": "plugin.py",
   "entrypoint_ui": null,
