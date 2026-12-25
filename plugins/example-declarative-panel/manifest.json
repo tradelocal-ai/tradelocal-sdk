@@ -1,0 +1,18 @@
+{
+  "id": "example-declarative-panel",
+  "name": "Trend & Volatility Snapshot",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "tier": "declarative",
+  "runtime": "declarative",
+  "runs_on": "web_desktop",
+  "slots": ["panel"],
+  "panel_spec": "panel.json",
+  "permissions": ["read:chart_bars", "read:ledger_readonly"],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Zero-JavaScript declarative JSON side panel displaying trend alignment, RSI/ATR volatility, VWAP distance, and latest OHLCV bars. Runs safely even with Restricted Mode ON."
+}

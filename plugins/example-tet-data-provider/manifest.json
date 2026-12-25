@@ -1,0 +1,18 @@
+{
+  "id": "example-tet-data-provider",
+  "name": "TET Data Provider Reference (Offline Sample)",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "tier": "code",
+  "runtime": "python",
+  "runs_on": "desktop",
+  "slots": ["data"],
+  "entrypoint_py": "plugin.py",
+  "permissions": ["read:chart_bars"],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Clean-room OpenBB-V5 style Transform-Extract-Transform (TET) data provider template implementing transform_query, extract_raw, and normalize_records with strict as_of_ts_utc anti-lookahead hygiene. Offline-safe by default."
+}

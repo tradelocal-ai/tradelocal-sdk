@@ -9,15 +9,15 @@ TradeLocal.ai plugins plug into **5 clean, versioned sockets** with a strict tru
    - Export `compute(bars, params, ctx)` returning `{ series, lines, zones, markers, summary }`.
    - Includes a built-in frozen, zero-dependency MIT technical analysis helper toolkit on both `ctx.ta` and global `ta` (see below).
    - Reference: [`plugins/ema-ribbon-study/`](plugins/ema-ribbon-study/).
-2. **`panel` (Universal JS — Runs on Web + Desktop):**
-   - Declare `"slots": ["panel"]`, `"runtime": "js"`, `"entrypoint_ui": "panel.js"`.
-   - Export `mount(container, ctx)` receiving `{ host, ta, getBars, getSymbol, getTimeframe, esc, getSetting, setSetting, showToast }`.
-   - Reference: [`plugins/session-levels-lite/`](plugins/session-levels-lite/).
-3. **`data` (Local Python — Desktop):**
+2. **`panel` (Universal JS OR Pure-JSON Declarative — Runs on Web + Desktop):**
+   - **Universal JS:** Declare `"slots": ["panel"]`, `"runtime": "js"`, `"entrypoint_ui": "panel.js"`, and export `mount(container, ctx)` receiving `{ host, ta, getBars, getSymbol, getTimeframe, esc, getSetting, setSetting, showToast }`. Reference: [`plugins/session-levels-lite/`](plugins/session-levels-lite/).
+   - **Declarative JSON (Zero Script — Safe under Restricted Mode ON):** Declare `"tier": "declarative"`, `"runtime": "declarative"`, `"runs_on": "web_desktop"`, `"slots": ["panel"]`, `"panel_spec": "panel.json"`, `"network": false`. Compose `kpi_row` (max 3), `badge_strip`, `metric_list`, `bar_table`, and plain-text `callout` widgets against 16 built-in safe metric tokens (`schemas/panel.schema.json`). Reference: [`plugins/example-declarative-panel/`](plugins/example-declarative-panel/).
+3. **`data` (Local Python — Desktop, OpenBB-V5 Style TET Contract):**
    - Declare `"slots": ["data"]` (or `"data_provider"` / `"event_source"`), `"entrypoint_py": "plugin.py"`.
-   - Register via `ctx.register_hook("data", ...)` or `ctx.register_event_source(...)`.
+   - Implement the 3-stage **TET (Transform -> Extract -> Transform)** pipeline: `transform_query(symbol, timeframe, limit, as_of_ts_utc=None)` -> `extract_raw(query, ctx=None)` -> `normalize_records(raw_records, query)` enforcing strict `bar["ts_utc"] <= query["as_of_ts_utc"]` anti-lookahead hygiene.
+   - Register via `ctx.register_hook("data", {...})` or `ctx.register_event_source(...)`.
    - Route ALL outbound calls through `ctx.http_get(url)` with exact hostnames in `"allowed_hosts"`. Read keys via `ctx.get_secret("KEY_NAME")`.
-   - References: [`plugins/tradelocal-news-calendar/`](plugins/tradelocal-news-calendar/), [`plugins/tradelocal-edgar-events/`](plugins/tradelocal-edgar-events/).
+   - References: [`plugins/example-tet-data-provider/`](plugins/example-tet-data-provider/), [`plugins/tradelocal-news-calendar/`](plugins/tradelocal-news-calendar/), [`plugins/tradelocal-edgar-events/`](plugins/tradelocal-edgar-events/).
 4. **`broker` (Local Python — Desktop Loopback):**
    - Declare `"slots": ["broker"]`, `"connector_spec": "connector.json"`, `"entrypoint_py": "plugin.py"`, `"ai_execution": false`.
    - Register via `ctx.register_broker_connector({...})` with lifecycle callbacks (`on_connect`, `on_disconnect`, `on_submit`, `on_cancel`, `on_update`).
@@ -70,6 +70,22 @@ export function compute(bars, params, ctx) {
   };
 }
 ```
+
+## Read-Only MIT SDK MCP Server (`tradelocal-sdk-mcp`)
+
+Give Claude Code, Cursor, Codex, or Antigravity direct read-only access to the 5-socket schemas, all 15 `ctx.ta.*` signatures, the TET data contract, `panel.schema.json`, in-memory scaffolding, and live self-testing:
+
+```bash
+# Print ready-to-paste MCP client JSON configuration
+python3 -m tradelocal_sdk mcp-config --json
+
+# Run stdio JSON-RPC 2.0 MCP server (Content-Length & NDJSON framing)
+python3 -m tradelocal_sdk mcp
+```
+
+- **5 Resources:** `sdk://sockets`, `sdk://ta-helpers`, `sdk://tet-data-contract`, `sdk://declarative-panel-schema`, `sdk://compliance-rules`
+- **4 Read-Only Tools:** `validate_plugin`, `test_plugin`, `scaffold_plugin` (in-memory only, zero disk writes), `list_reference_plugins`
+- **3 Authoring Prompts:** `create-indicator-plugin`, `create-declarative-panel`, `create-tet-data-plugin`
 
 ## Two-Layer Trust Boundary
 

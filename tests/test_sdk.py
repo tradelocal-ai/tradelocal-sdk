@@ -24,7 +24,7 @@ def test_sdk_contains_zero_core_or_private_directories() -> None:
 
 def test_all_starter_plugins_validate_and_execute_cleanly() -> None:
     plugin_dirs = [p for p in sorted(PLUGINS_DIR.iterdir()) if p.is_dir() and (p / "manifest.json").is_file()]
-    assert len(plugin_dirs) >= 13
+    assert len(plugin_dirs) >= 15
     expected = {
         "ema-ribbon-study",
         "session-levels-lite",
@@ -32,6 +32,8 @@ def test_all_starter_plugins_validate_and_execute_cleanly() -> None:
         "tradelocal-news-calendar",
         "tradelocal-edgar-events",
         "local-gateway-reference",
+        "example-declarative-panel",
+        "example-tet-data-provider",
     }
     assert expected.issubset({p.name for p in plugin_dirs})
     for pdir in plugin_dirs:
@@ -357,3 +359,242 @@ console.log(JSON.stringify({ ok: true }));
     )
     assert proc.returncode == 0, f"TA math test failed: {proc.stderr or proc.stdout}"
     assert json.loads(proc.stdout)["ok"] is True
+
+
+def test_example_declarative_panel_and_validator_guardrails(tmp_path: Path) -> None:
+    panel_dir = PLUGINS_DIR / "example-declarative-panel"
+    val_res = validate_plugin(panel_dir)
+    assert val_res["passed"] is True, val_res["findings"]
+    test_res = test_plugin(panel_dir)
+    assert test_res["passed"] is True, test_res["checks"]
+    assert any(c["check"] == "panel_spec" and c["passed"] for c in test_res["checks"])
+
+    # Verify panel.schema.json exists and lists all 16 safe metric tokens
+    schema = json.loads((SDK_ROOT / "schemas" / "panel.schema.json").read_text(encoding="utf-8"))
+    assert len(schema["$defs"]["metricToken"]["enum"]) == 16
+
+    # Reject unknown metric token, >3 KPI items, and raw <script> markup in panel.json
+    bad_dir = tmp_path / "bad-declarative-panel"
+    bad_dir.mkdir()
+    (bad_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "id": "bad-declarative-panel",
+                "name": "Bad Panel",
+                "version": "1.0.0",
+                "min_app_version": "1.0.0",
+                "author": "Tester",
+                "license": "MIT",
+                "tier": "declarative",
+                "runtime": "declarative",
+                "runs_on": "web_desktop",
+                "slots": ["panel"],
+                "panel_spec": "panel.json",
+                "network": False,
+                "allowed_hosts": [],
+                "ai_execution": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (bad_dir / "panel.json").write_text(
+        json.dumps(
+            {
+                "title": "<script>alert(1)</script>",
+                "widgets": [
+                    {
+                        "type": "kpi_row",
+                        "items": [
+                            {"label": "A", "metric": "last_close"},
+                            {"label": "B", "metric": "rsi_14"},
+                            {"label": "C", "metric": "atr_14"},
+                            {"label": "D", "metric": "nonexistent_token"},
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bad_res = validate_plugin(bad_dir)
+    bad_rules = {f["rule"] for f in bad_res["findings"]}
+    assert bad_res["passed"] is False
+    assert {"unsafe_panel_markup", "too_many_widget_items", "unknown_metric_token"}.issubset(bad_rules)
+
+
+def test_example_tet_data_provider_pipeline_and_anti_lookahead() -> None:
+    tet_dir = PLUGINS_DIR / "example-tet-data-provider"
+    assert validate_plugin(tet_dir)["passed"] is True
+    run_res = test_plugin(tet_dir)
+    assert run_res["passed"] is True, run_res["checks"]
+    assert any(c["check"].startswith("python_tet_data:") and c["passed"] for c in run_res["checks"])
+
+    spec = importlib.util.spec_from_file_location("example_tet_data_provider", tet_dir / "plugin.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    q_all = mod.transform_query("btc-usd", "1h", 50)
+    assert q_all["symbol"] == "BTC-USD"
+    assert q_all["timeframe"] == "1H"
+    raw_all = mod.extract_raw(q_all)
+    bars_all = mod.normalize_records(raw_all, q_all)
+    assert len(bars_all) == 50
+
+    cutoff = bars_all[20]["ts_utc"]
+    q_cut = mod.transform_query("btc-usd", "1h", 50, as_of_ts_utc=cutoff)
+    bars_cut = mod.normalize_records(mod.extract_raw(q_cut), q_cut)
+    assert len(bars_cut) >= 1
+    assert bars_cut[-1]["ts_utc"] <= cutoff < bars_all[-1]["ts_utc"]
+    assert all(b["ts_utc"] <= cutoff for b in bars_cut)
+    assert all(b["as_of_ts_utc"] == cutoff for b in bars_cut)
+
+
+def test_sdk_mcp_server_resources_tools_prompts_and_scaffolding(tmp_path: Path) -> None:
+    import io
+    import subprocess
+    import sys
+
+    from tradelocal_sdk.mcp_server import TradeLocalSdkMCPServer, serve_sdk_mcp_stdio
+
+    srv = TradeLocalSdkMCPServer(sdk_root=SDK_ROOT)
+
+    # 1. Initialize + ping + notifications
+    init_resp = srv.handle_message(
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}
+    )
+    assert init_resp is not None
+    assert init_resp["result"]["protocolVersion"] == "2025-03-26"
+    assert init_resp["result"]["serverInfo"]["name"] == "tradelocal-sdk-mcp"
+    assert srv.handle_message({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
+    assert srv.handle_message({"jsonrpc": "2.0", "id": 2, "method": "ping"})["result"] == {}
+
+    # 2. All 5 resources
+    res_list = srv.handle_message({"jsonrpc": "2.0", "id": 3, "method": "resources/list"})["result"]["resources"]
+    uris = [r["uri"] for r in res_list]
+    assert uris == [
+        "sdk://sockets",
+        "sdk://ta-helpers",
+        "sdk://tet-data-contract",
+        "sdk://declarative-panel-schema",
+        "sdk://compliance-rules",
+    ]
+    for idx, uri in enumerate(uris, start=10):
+        read_resp = srv.handle_message({"jsonrpc": "2.0", "id": idx, "method": "resources/read", "params": {"uri": uri}})
+        content = json.loads(read_resp["result"]["contents"][0]["text"])
+        assert content["uri"] == uri
+        if uri == "sdk://ta-helpers":
+            assert content["count"] == 15
+            assert len(content["helpers"]) == 15
+        if uri == "sdk://declarative-panel-schema":
+            assert len(content["safe_metrics"]) == 16
+
+    # 3. All 4 read-only tools
+    tools_list = srv.handle_message({"jsonrpc": "2.0", "id": 20, "method": "tools/list"})["result"]["tools"]
+    tool_names = [t["name"] for t in tools_list]
+    assert tool_names == ["validate_plugin", "test_plugin", "scaffold_plugin", "list_reference_plugins"]
+    assert all(t["annotations"]["readOnlyHint"] is True for t in tools_list)
+
+    # list_reference_plugins
+    ref_resp = srv.handle_message(
+        {"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": {"name": "list_reference_plugins", "arguments": {}}}
+    )["result"]
+    assert ref_resp["isError"] is False
+    ref_ids = {p["id"] for p in ref_resp["structuredContent"]["plugins"]}
+    assert {"ema-ribbon-study", "example-declarative-panel", "example-tet-data-provider"}.issubset(ref_ids)
+
+    # validate_plugin + test_plugin
+    val_resp = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": {"name": "validate_plugin", "arguments": {"plugin_path": "plugins/example-declarative-panel"}},
+        }
+    )["result"]
+    assert val_resp["isError"] is False
+    assert val_resp["structuredContent"]["passed"] is True
+
+    test_resp = srv.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "tools/call",
+            "params": {"name": "test_plugin", "arguments": {"plugin_path": "plugins/example-tet-data-provider"}},
+        }
+    )["result"]
+    assert test_resp["isError"] is False
+    assert test_resp["structuredContent"]["passed"] is True
+
+    # scaffold_plugin across ALL 5 sockets (plus declarative panel) — zero disk writes AND passes live test_plugin!
+    scaffold_cases = [
+        ("indicator", "scaf-ind", "Scaffold Indicator", {}),
+        ("panel", "scaf-panel-js", "Scaffold JS Panel", {"mode": "js"}),
+        ("panel", "scaf-panel-decl", "Scaffold Declarative Panel", {"declarative": True}),
+        ("data", "scaf-tet-data", "Scaffold TET Data", {}),
+        ("broker", "scaf-broker", "Scaffold Broker", {}),
+        ("ai_pack", "scaf-ai-pack", "Scaffold AI Pack", {}),
+    ]
+    for offset, (sock, pid, pname, extra) in enumerate(scaffold_cases, start=30):
+        sc_resp = srv.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": offset,
+                "method": "tools/call",
+                "params": {
+                    "name": "scaffold_plugin",
+                    "arguments": {"socket": sock, "plugin_id": pid, "name": pname, **extra},
+                },
+            }
+        )["result"]
+        assert sc_resp["isError"] is False, sc_resp
+        sc = sc_resp["structuredContent"]
+        assert sc["disk_writes"] == 0
+        assert "manifest.json" in sc["files"]
+
+        # Write in-memory scaffold to tmp_path and verify it passes both validate_plugin & test_plugin on first try
+        pdir = tmp_path / pid
+        pdir.mkdir()
+        for fname, fbody in sc["files"].items():
+            (pdir / fname).write_text(fbody, encoding="utf-8")
+        assert validate_plugin(pdir)["passed"] is True
+        assert test_plugin(pdir)["passed"] is True
+
+    # 4. All 3 prompts
+    prompts_list = srv.handle_message({"jsonrpc": "2.0", "id": 50, "method": "prompts/list"})["result"]["prompts"]
+    prompt_names = [p["name"] for p in prompts_list]
+    assert prompt_names == ["create-indicator-plugin", "create-declarative-panel", "create-tet-data-plugin"]
+    for offset, pname in enumerate(prompt_names, start=51):
+        p_resp = srv.handle_message(
+            {"jsonrpc": "2.0", "id": offset, "method": "prompts/get", "params": {"name": pname, "arguments": {"plugin_id": "demo-p"}}}
+        )["result"]
+        assert len(p_resp["messages"]) == 1
+        assert "demo-p" in p_resp["messages"][0]["content"]["text"]
+
+    # 5. Stdio framing round-trip (Content-Length + NDJSON)
+    ndjson_req = json.dumps({"jsonrpc": "2.0", "id": 70, "method": "ping"}).encode("utf-8") + b"\n"
+    cl_body = json.dumps({"jsonrpc": "2.0", "id": 71, "method": "ping"}).encode("utf-8")
+    cl_req = f"Content-Length: {len(cl_body)}\r\n\r\n".encode("ascii") + cl_body
+
+    out_ndjson = io.BytesIO()
+    assert serve_sdk_mcp_stdio(sdk_root=SDK_ROOT, stdin=io.BytesIO(ndjson_req), stdout=out_ndjson) == 0
+    assert json.loads(out_ndjson.getvalue().decode("utf-8").strip())["id"] == 70
+
+    out_cl = io.BytesIO()
+    assert serve_sdk_mcp_stdio(sdk_root=SDK_ROOT, stdin=io.BytesIO(cl_req), stdout=out_cl) == 0
+    cl_raw = out_cl.getvalue().decode("utf-8")
+    assert cl_raw.startswith("Content-Length:")
+    assert json.loads(cl_raw.split("\r\n\r\n", 1)[1])["id"] == 71
+
+    # 6. CLI `mcp-config --json`
+    cli_proc = subprocess.run(
+        [sys.executable, "-m", "tradelocal_sdk", "mcp-config", "--json"],
+        cwd=str(SDK_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert cli_proc.returncode == 0, cli_proc.stderr
+    cfg = json.loads(cli_proc.stdout)
+    assert cfg["read_only"] is True
+    assert "tradelocal-sdk" in cfg["mcpServers"]

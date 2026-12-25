@@ -24,7 +24,7 @@ import shutil
 import subprocess
 from typing import Any
 
-from tradelocal_sdk.validator import validate_plugin
+from tradelocal_sdk.validator import validate_panel_spec, validate_plugin
 
 
 def make_fixture_bars(count: int = 120) -> list[dict[str, Any]]:
@@ -235,6 +235,61 @@ def _test_python_module(plugin_dir: Path, manifest: dict[str, Any], bars: list[d
                         raise ValueError("chart_study compute() must return a dict.")
                     checks.append({"check": f"python_study:{entry.get('id')}", "passed": True, "detail": f"keys={sorted(res.keys())}"})
 
+        # Exercise TET (`transform_query -> extract_raw -> normalize_records`) & OHLCV data provider hooks
+        for slot_key in ("data", "data_provider"):
+            for entry in ctx.hooks.get(slot_key, []):
+                if not isinstance(entry, dict):
+                    continue
+                pid_label = str(entry.get("id") or slot_key)
+                has_tet = all(callable(entry.get(fn)) for fn in ("transform_query", "extract_raw", "normalize_records"))
+                if has_tet:
+                    q_full = entry["transform_query"](symbol="BTC-USD", timeframe="1H", limit=40)
+                    if not isinstance(q_full, dict):
+                        raise ValueError("TET transform_query() must return a dict.")
+                    raw_full = entry["extract_raw"](q_full)
+                    if not isinstance(raw_full, list):
+                        raise ValueError("TET extract_raw() must return a list.")
+                    norm_full = entry["normalize_records"](raw_full, q_full)
+                    if not isinstance(norm_full, list) or not norm_full:
+                        raise ValueError("TET normalize_records() must return a non-empty list of OHLCV bars.")
+                    req_bar_keys = {"time", "ts_utc", "open", "high", "low", "close", "volume"}
+                    prev_t = -1
+                    for bar in norm_full:
+                        if not isinstance(bar, dict) or not req_bar_keys.issubset(bar.keys()):
+                            raise ValueError(f"TET normalized bar missing required keys: {sorted(req_bar_keys)}")
+                        if float(bar["low"]) > float(bar["high"]):
+                            raise ValueError("TET normalized bar has low > high.")
+                        cur_t = int(bar["time"])
+                        if cur_t < prev_t:
+                            raise ValueError("TET normalized bars must be sorted chronologically ascending.")
+                        prev_t = cur_t
+
+                    cutoff_note = "no-cutoff"
+                    if len(norm_full) >= 4:
+                        cutoff_ts = str(norm_full[len(norm_full) // 2]["ts_utc"])
+                        q_cut = entry["transform_query"](symbol="BTC-USD", timeframe="1H", limit=40, as_of_ts_utc=cutoff_ts)
+                        raw_cut = entry["extract_raw"](q_cut)
+                        norm_cut = entry["normalize_records"](raw_cut, q_cut)
+                        if not norm_cut:
+                            raise ValueError("TET as_of_ts_utc cutoff returned zero bars.")
+                        if any(str(b["ts_utc"]) > cutoff_ts for b in norm_cut):
+                            raise ValueError("TET anti-lookahead violation: emitted bar after as_of_ts_utc.")
+                        if str(norm_cut[-1]["ts_utc"]) >= str(norm_full[-1]["ts_utc"]):
+                            raise ValueError("TET as_of_ts_utc cutoff did not exclude future bars.")
+                        cutoff_note = f"as_of_ts_utc<={norm_cut[-1]['ts_utc']}"
+                    checks.append(
+                        {
+                            "check": f"python_tet_data:{pid_label}",
+                            "passed": True,
+                            "detail": f"{len(norm_full)} bars ({cutoff_note})",
+                        }
+                    )
+                elif callable(entry.get("fetch_ohlcv")):
+                    fetched = entry["fetch_ohlcv"](symbol="BTC-USD", timeframe="1H", limit=20)
+                    if not isinstance(fetched, list):
+                        raise ValueError("data provider fetch_ohlcv() must return a list.")
+                    checks.append({"check": f"python_data:{pid_label}", "passed": True, "detail": f"{len(fetched)} bars"})
+
         # Exercise broker connector lifecycle callbacks safely
         if ctx.broker_connector:
             for cb_name, payload in (
@@ -288,6 +343,25 @@ def _test_declarative_specs(plugin_dir: Path, manifest: dict[str, Any]) -> list[
             checks.append({"check": "connector_spec", "passed": True, "detail": f"{bid} ({mode})"})
         except Exception as exc:
             checks.append({"check": "connector_spec", "passed": False, "detail": str(exc)[:240]})
+
+    if manifest.get("panel_spec"):
+        try:
+            rel_panel = str(manifest["panel_spec"])
+            raw = json.loads((plugin_dir / rel_panel).read_text(encoding="utf-8"))
+            findings = validate_panel_spec(raw, rel_path=rel_panel)
+            if findings:
+                raise ValueError("; ".join(f"{f.rule}: {f.excerpt}" for f in findings[:4]))
+            widgets = raw.get("widgets") or []
+            widget_types = sorted({str(w.get("type")) for w in widgets if isinstance(w, dict)})
+            checks.append(
+                {
+                    "check": "panel_spec",
+                    "passed": True,
+                    "detail": f"{len(widgets)} widgets ({', '.join(widget_types)})",
+                }
+            )
+        except Exception as exc:
+            checks.append({"check": "panel_spec", "passed": False, "detail": str(exc)[:240]})
 
     return checks
 

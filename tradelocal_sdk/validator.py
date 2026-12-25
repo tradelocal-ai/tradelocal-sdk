@@ -49,6 +49,38 @@ SECRET_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 SKIP_DIRS: frozenset[str] = frozenset({".git", "__pycache__", ".pytest_cache", "data"})
 TEXT_SUFFIXES: frozenset[str] = frozenset({".py", ".js", ".json", ".md", ".txt", ".yml", ".yaml"})
 
+DECLARATIVE_PANEL_METRICS: frozenset[str] = frozenset(
+    {
+        "last_close",
+        "bar_count",
+        "session_high",
+        "session_low",
+        "session_range_pct",
+        "atr_14",
+        "rsi_14",
+        "ema_20",
+        "ema_50",
+        "above_ema_20",
+        "vwap",
+        "dist_vwap_pct",
+        "win_rate_pct",
+        "profit_factor",
+        "expectancy_r",
+        "trade_count",
+    }
+)
+DECLARATIVE_PANEL_WIDGET_TYPES: frozenset[str] = frozenset(
+    {"kpi_row", "metric_list", "bar_table", "badge_strip", "callout"}
+)
+DECLARATIVE_PANEL_OPS: frozenset[str] = frozenset({"gt", "lt", "gte", "lte", "eq", "ne"})
+DECLARATIVE_PANEL_FORMATS: frozenset[str] = frozenset(
+    {"price", "pct", "signed_pct", "number", "int", "r", "bool"}
+)
+DECLARATIVE_PANEL_TONES: frozenset[str] = frozenset({"auto", "pos", "neg", "warn", "neutral"})
+DECLARATIVE_PANEL_BADGE_TONES: frozenset[str] = frozenset({"pos", "neg", "warn", "neutral"})
+DECLARATIVE_PANEL_COLUMNS: frozenset[str] = frozenset({"time", "open", "high", "low", "close", "volume"})
+_PANEL_UNSAFE_HTML_RE = re.compile(r"<\s*script\b|javascript\s*:", re.IGNORECASE)
+
 OBFUSCATION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("obfuscation_dyn_exec", re.compile(_join(r"\b(?:ev", r"al|ex", r"ec|comp", r"ile)\s*\("))),
     ("obfuscation_dunder_import", re.compile(_join(r"__imp", r"ort__\s*\("))),
@@ -153,6 +185,8 @@ def validate_manifest(manifest: dict[str, Any], *, plugin_dir: Path | None = Non
     entry_ind = manifest.get("entrypoint_indicator")
     if tier == "declarative" and (entry_py or entry_ui or entry_ind):
         raise ValueError("Tier A declarative plugins may not define 'entrypoint_py', 'entrypoint_ui', or 'entrypoint_indicator'.")
+    if tier == "declarative" and ("panel" in norm_slots or "workspace_panel" in norm_slots) and not manifest.get("panel_spec"):
+        raise ValueError("Declarative panel plugins must declare 'panel_spec' (e.g. 'panel.json').")
     if tier == "code" and not entry_py and not entry_ui and not entry_ind:
         raise ValueError("Tier B code plugins must define 'entrypoint_py', 'entrypoint_ui', and/or 'entrypoint_indicator'.")
 
@@ -169,6 +203,7 @@ def validate_manifest(manifest: dict[str, Any], *, plugin_dir: Path | None = Non
             "entrypoint_indicator",
             "adapter_spec",
             "prompt_spec",
+            "panel_spec",
             "model_spec",
             "study_spec",
             "screener_spec",
@@ -208,6 +243,160 @@ def _scan_adapter_spec(spec_path: Path, rel_path: str) -> list[ValidationFinding
         if not spec.get(key):
             findings.append(ValidationFinding("adapter_spec", "missing_adapter_field", rel_path, 1, f"Missing {key!r}"))
     return findings
+
+
+def validate_panel_spec(spec: Any, *, rel_path: str = "panel.json") -> list[ValidationFinding]:
+    """Validate a pure-JSON declarative panel specification against panel.schema.json rules."""
+    findings: list[ValidationFinding] = []
+    if not isinstance(spec, dict):
+        return [ValidationFinding("panel_spec", "invalid_panel_json", rel_path, 1, "panel.json must be a JSON object.")]
+
+    def _check_safe_text(val: Any, field_label: str) -> None:
+        if isinstance(val, str) and _PANEL_UNSAFE_HTML_RE.search(val):
+            findings.append(
+                ValidationFinding(
+                    "panel_safety",
+                    "unsafe_panel_markup",
+                    rel_path,
+                    1,
+                    f"Field {field_label!r} contains disallowed script/URI markup.",
+                )
+            )
+
+    title = spec.get("title")
+    if not isinstance(title, str) or not title.strip():
+        findings.append(ValidationFinding("panel_spec", "missing_panel_title", rel_path, 1, "panel.json requires a non-empty 'title'."))
+    else:
+        _check_safe_text(title, "title")
+    if "subtitle" in spec and spec["subtitle"] is not None:
+        if not isinstance(spec["subtitle"], str):
+            findings.append(ValidationFinding("panel_spec", "invalid_panel_subtitle", rel_path, 1, "'subtitle' must be a string."))
+        else:
+            _check_safe_text(spec["subtitle"], "subtitle")
+
+    widgets = spec.get("widgets")
+    if not isinstance(widgets, list) or not widgets:
+        findings.append(ValidationFinding("panel_spec", "missing_panel_widgets", rel_path, 1, "panel.json requires a non-empty 'widgets' array."))
+        return findings
+    if len(widgets) > 24:
+        findings.append(ValidationFinding("panel_spec", "too_many_widgets", rel_path, 1, f"At most 24 widgets permitted (got {len(widgets)})."))
+
+    for idx, w in enumerate(widgets):
+        prefix = f"widgets[{idx}]"
+        if not isinstance(w, dict):
+            findings.append(ValidationFinding("panel_spec", "invalid_widget", rel_path, 1, f"{prefix} must be an object."))
+            continue
+        wtype = str(w.get("type") or "").strip()
+        if wtype not in DECLARATIVE_PANEL_WIDGET_TYPES:
+            findings.append(ValidationFinding("panel_spec", "unknown_widget_type", rel_path, 1, f"{prefix}: unsupported widget type {wtype!r}."))
+            continue
+        if "title" in w and w["title"] is not None:
+            _check_safe_text(w["title"], f"{prefix}.title")
+
+        if wtype in {"kpi_row", "metric_list"}:
+            items = w.get("items")
+            max_items = 3 if wtype == "kpi_row" else 16
+            if not isinstance(items, list) or not items:
+                findings.append(ValidationFinding("panel_spec", "invalid_widget_items", rel_path, 1, f"{prefix}: '{wtype}' requires non-empty 'items'."))
+                continue
+            if len(items) > max_items:
+                findings.append(
+                    ValidationFinding(
+                        "panel_spec",
+                        "too_many_widget_items",
+                        rel_path,
+                        1,
+                        f"{prefix}: '{wtype}' allows at most {max_items} items (got {len(items)}).",
+                    )
+                )
+            for j, item in enumerate(items):
+                if not isinstance(item, dict):
+                    findings.append(ValidationFinding("panel_spec", "invalid_metric_item", rel_path, 1, f"{prefix}.items[{j}] must be an object."))
+                    continue
+                lbl = item.get("label")
+                metric = str(item.get("metric") or "").strip()
+                if not isinstance(lbl, str) or not lbl.strip():
+                    findings.append(ValidationFinding("panel_spec", "missing_metric_label", rel_path, 1, f"{prefix}.items[{j}] missing 'label'."))
+                else:
+                    _check_safe_text(lbl, f"{prefix}.items[{j}].label")
+                if metric not in DECLARATIVE_PANEL_METRICS:
+                    findings.append(
+                        ValidationFinding(
+                            "panel_spec",
+                            "unknown_metric_token",
+                            rel_path,
+                            1,
+                            f"{prefix}.items[{j}]: unsupported metric token {metric!r}.",
+                        )
+                    )
+                fmt = item.get("format")
+                if fmt is not None and str(fmt) not in DECLARATIVE_PANEL_FORMATS:
+                    findings.append(ValidationFinding("panel_spec", "invalid_metric_format", rel_path, 1, f"{prefix}.items[{j}]: invalid format {fmt!r}."))
+                tone = item.get("tone")
+                if tone is not None and str(tone) not in DECLARATIVE_PANEL_TONES:
+                    findings.append(ValidationFinding("panel_spec", "invalid_metric_tone", rel_path, 1, f"{prefix}.items[{j}]: invalid tone {tone!r}."))
+
+        elif wtype == "bar_table":
+            lim = w.get("limit", 5)
+            if isinstance(lim, bool) or not isinstance(lim, int) or lim < 1 or lim > 50:
+                findings.append(ValidationFinding("panel_spec", "invalid_bar_table_limit", rel_path, 1, f"{prefix}: 'limit' must be an integer between 1 and 50."))
+            cols = w.get("columns")
+            if cols is not None:
+                if not isinstance(cols, list) or not cols:
+                    findings.append(ValidationFinding("panel_spec", "invalid_bar_table_columns", rel_path, 1, f"{prefix}: 'columns' must be a non-empty list."))
+                else:
+                    for col in cols:
+                        if str(col) not in DECLARATIVE_PANEL_COLUMNS:
+                            findings.append(ValidationFinding("panel_spec", "unknown_bar_table_column", rel_path, 1, f"{prefix}: unsupported column {col!r}."))
+
+        elif wtype == "badge_strip":
+            badges = w.get("badges")
+            if not isinstance(badges, list) or not badges or len(badges) > 12:
+                findings.append(ValidationFinding("panel_spec", "invalid_badge_strip", rel_path, 1, f"{prefix}: 'badges' must have 1..12 items."))
+                continue
+            for j, b in enumerate(badges):
+                if not isinstance(b, dict):
+                    findings.append(ValidationFinding("panel_spec", "invalid_badge_item", rel_path, 1, f"{prefix}.badges[{j}] must be an object."))
+                    continue
+                metric = str(b.get("metric") or "").strip()
+                op = str(b.get("op") or "").strip()
+                lbl = b.get("label")
+                val = b.get("value")
+                tone = b.get("tone", "neutral")
+                if metric not in DECLARATIVE_PANEL_METRICS:
+                    findings.append(ValidationFinding("panel_spec", "unknown_metric_token", rel_path, 1, f"{prefix}.badges[{j}]: unsupported metric {metric!r}."))
+                if op not in DECLARATIVE_PANEL_OPS:
+                    findings.append(ValidationFinding("panel_spec", "invalid_badge_op", rel_path, 1, f"{prefix}.badges[{j}]: unsupported op {op!r}."))
+                if not isinstance(val, (int, float, bool)):
+                    findings.append(ValidationFinding("panel_spec", "invalid_badge_value", rel_path, 1, f"{prefix}.badges[{j}]: 'value' must be number or boolean."))
+                if not isinstance(lbl, str) or not lbl.strip():
+                    findings.append(ValidationFinding("panel_spec", "missing_badge_label", rel_path, 1, f"{prefix}.badges[{j}] missing 'label'."))
+                else:
+                    _check_safe_text(lbl, f"{prefix}.badges[{j}].label")
+                if "when_false_label" in b and b["when_false_label"] is not None:
+                    _check_safe_text(b["when_false_label"], f"{prefix}.badges[{j}].when_false_label")
+                if str(tone) not in DECLARATIVE_PANEL_BADGE_TONES:
+                    findings.append(ValidationFinding("panel_spec", "invalid_badge_tone", rel_path, 1, f"{prefix}.badges[{j}]: invalid tone {tone!r}."))
+
+        elif wtype == "callout":
+            text = w.get("text")
+            if not isinstance(text, str) or not text.strip():
+                findings.append(ValidationFinding("panel_spec", "missing_callout_text", rel_path, 1, f"{prefix}: 'callout' requires non-empty 'text'."))
+            else:
+                _check_safe_text(text, f"{prefix}.text")
+            tone = w.get("tone", "neutral")
+            if str(tone) not in DECLARATIVE_PANEL_BADGE_TONES:
+                findings.append(ValidationFinding("panel_spec", "invalid_callout_tone", rel_path, 1, f"{prefix}: invalid tone {tone!r}."))
+
+    return findings
+
+
+def _scan_panel_spec(spec_path: Path, rel_path: str) -> list[ValidationFinding]:
+    try:
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        return [ValidationFinding("panel_spec", "invalid_panel_json", rel_path, 1, str(exc)[:160])]
+    return validate_panel_spec(spec, rel_path=rel_path)
 
 
 def _scan_python_ast(source: str, rel_path: str) -> list[ValidationFinding]:
@@ -257,6 +446,10 @@ def validate_plugin(plugin_dir: Path) -> dict[str, Any]:
     adapter_spec = manifest.get("adapter_spec") if isinstance(manifest, dict) else None
     if adapter_spec and (root / str(adapter_spec)).is_file():
         findings.extend(_scan_adapter_spec(root / str(adapter_spec), str(adapter_spec)))
+
+    panel_spec = manifest.get("panel_spec") if isinstance(manifest, dict) else None
+    if panel_spec and (root / str(panel_spec)).is_file():
+        findings.extend(_scan_panel_spec(root / str(panel_spec), str(panel_spec)))
 
     for path in sorted(root.rglob("*")):
         if any(part in SKIP_DIRS for part in path.relative_to(root).parts):

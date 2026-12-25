@@ -1,0 +1,162 @@
+{
+  "schema_version": "1.0",
+  "title": "Trend & Volatility Snapshot",
+  "subtitle": "Pure-JSON declarative panel computed safely from live chart bars and local ledger stats.",
+  "widgets": [
+    {
+      "type": "kpi_row",
+      "items": [
+        {
+          "label": "Last Close",
+          "metric": "last_close",
+          "format": "price",
+          "decimals": 2
+        },
+        {
+          "label": "RSI (14)",
+          "metric": "rsi_14",
+          "format": "number",
+          "decimals": 1
+        },
+        {
+          "label": "ATR (14)",
+          "metric": "atr_14",
+          "format": "price",
+          "decimals": 2
+        }
+      ]
+    },
+    {
+      "type": "badge_strip",
+      "title": "Regime Flags",
+      "badges": [
+        {
+          "metric": "above_ema_20",
+          "op": "eq",
+          "value": true,
+          "label": "Above EMA 20",
+          "tone": "pos",
+          "when_false_label": "Below EMA 20"
+        },
+        {
+          "metric": "dist_vwap_pct",
+          "op": "gte",
+          "value": 0,
+          "label": "Above VWAP",
+          "tone": "pos",
+          "when_false_label": "Below VWAP"
+        },
+        {
+          "metric": "rsi_14",
+          "op": "gt",
+          "value": 70,
+          "label": "RSI Extended (>70)",
+          "tone": "warn"
+        },
+        {
+          "metric": "rsi_14",
+          "op": "lt",
+          "value": 30,
+          "label": "RSI Compressed (<30)",
+          "tone": "warn"
+        }
+      ]
+    },
+    {
+      "type": "metric_list",
+      "title": "Structure & Volatility",
+      "items": [
+        {
+          "label": "EMA 20",
+          "metric": "ema_20",
+          "format": "price",
+          "decimals": 2
+        },
+        {
+          "label": "EMA 50",
+          "metric": "ema_50",
+          "format": "price",
+          "decimals": 2
+        },
+        {
+          "label": "Session VWAP",
+          "metric": "vwap",
+          "format": "price",
+          "decimals": 2
+        },
+        {
+          "label": "Distance to VWAP",
+          "metric": "dist_vwap_pct",
+          "format": "signed_pct",
+          "decimals": 2,
+          "tone": "auto"
+        },
+        {
+          "label": "Session High",
+          "metric": "session_high",
+          "format": "price",
+          "decimals": 2
+        },
+        {
+          "label": "Session Low",
+          "metric": "session_low",
+          "format": "price",
+          "decimals": 2
+        },
+        {
+          "label": "Session Range",
+          "metric": "session_range_pct",
+          "format": "pct",
+          "decimals": 2
+        },
+        {
+          "label": "Loaded Bars",
+          "metric": "bar_count",
+          "format": "int"
+        }
+      ]
+    },
+    {
+      "type": "metric_list",
+      "title": "Journal Context (Read-Only)",
+      "items": [
+        {
+          "label": "Win Rate",
+          "metric": "win_rate_pct",
+          "format": "pct",
+          "decimals": 1
+        },
+        {
+          "label": "Profit Factor",
+          "metric": "profit_factor",
+          "format": "number",
+          "decimals": 2
+        },
+        {
+          "label": "Expectancy",
+          "metric": "expectancy_r",
+          "format": "r",
+          "decimals": 2,
+          "tone": "auto"
+        },
+        {
+          "label": "Closed Trades",
+          "metric": "trade_count",
+          "format": "int"
+        }
+      ]
+    },
+    {
+      "type": "bar_table",
+      "title": "Latest Bars",
+      "limit": 5,
+      "columns": ["time", "open", "high", "low", "close"]
+    },
+    {
+      "type": "callout",
+      "title": "Declarative Safety Note",
+      "text": "This panel contains zero executable JavaScript. Every value is computed deterministically by the host runtime and HTML-escaped before rendering.",
+      "tone": "neutral"
+    }
+  ]
+}

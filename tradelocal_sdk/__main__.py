@@ -1,7 +1,8 @@
-"""CLI entrypoint for `python3 -m tradelocal_sdk <validate|test> ...`."""
+"""CLI entrypoint for `python3 -m tradelocal_sdk <validate|test|mcp|mcp-config> ...`."""
 
 from __future__ import annotations
 
+import json
 import sys
 
 
@@ -12,7 +13,9 @@ def main(argv: list[str] | None = None) -> int:
             "TradeLocal Plugin SDK CLI\n"
             "Usage:\n"
             "  python3 -m tradelocal_sdk test <plugin_dir> [--all] [--json]\n"
-            "  python3 -m tradelocal_sdk validate <plugin_dir> [--all] [--json]"
+            "  python3 -m tradelocal_sdk validate <plugin_dir> [--all] [--json]\n"
+            "  python3 -m tradelocal_sdk mcp\n"
+            "  python3 -m tradelocal_sdk mcp-config [--json]"
         )
         return 0
     cmd = args[0].strip().lower()
@@ -25,6 +28,16 @@ def main(argv: list[str] | None = None) -> int:
         from tradelocal_sdk.validator import main as validator_main
 
         return validator_main(rest)
+    if cmd == "mcp":
+        from tradelocal_sdk.mcp_server import serve_sdk_mcp_stdio
+
+        return serve_sdk_mcp_stdio()
+    if cmd == "mcp-config":
+        from tradelocal_sdk.mcp_server import build_sdk_mcp_client_config
+
+        cfg = build_sdk_mcp_client_config()
+        print(json.dumps(cfg, indent=2))
+        return 0
     # Default shortcut: treat path directly as validate
     from tradelocal_sdk.validator import main as validator_main
 
