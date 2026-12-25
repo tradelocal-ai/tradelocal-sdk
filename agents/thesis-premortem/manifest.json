@@ -1,0 +1,32 @@
+{
+  "id": "thesis-premortem",
+  "name": "Adversarial Filing & Thesis Pre-Mortem",
+  "version": "1.0.0",
+  "min_app_version": "1.1.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "kind": "agent",
+  "tier": "declarative",
+  "runtime": "declarative",
+  "runs_on": "desktop",
+  "slots": ["agent"],
+  "agent_spec": "agent.json",
+  "permissions": ["read:ledger_readonly", "read:chart_bars"],
+  "sql_access": "readonly_uri",
+  "allowed_tools": [
+    "get_catalyst_events",
+    "get_market_bars",
+    "get_performance_report",
+    "audit_strategy_lookahead"
+  ],
+  "writes_to": [],
+  "grounding_mode": "math_first",
+  "privacy_mode_default": true,
+  "max_steps": 4,
+  "model_profile": "16gb_q4",
+  "output_schema": "pre_mortem",
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Skeptical 3-lens Local Agent (Bull structural conditions, Bear counter-thesis, Risk Manager R-multiple audit) for thesis & local SEC filing pre-mortems with zero buy/sell calls."
+}

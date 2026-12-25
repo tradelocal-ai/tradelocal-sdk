@@ -1,0 +1,72 @@
+{
+  "schema_version": "1.0",
+  "id": "thesis-premortem",
+  "title": "Adversarial Filing & Thesis Pre-Mortem",
+  "purpose": "Stress-test a trading or investment hypothesis and local filing excerpts through three skeptical lenses (Bull Structural Conditions, Bear Counter-Thesis, Risk Manager R-Multiple Audit) with zero directional recommendations.",
+  "compliance_notice": "Impersonal analytical pre-mortem grounded strictly in supplied local SQLite data and user-provided filing excerpts. Always verify every financial figure against the primary SEC EDGAR filing. Never issue buy/sell calls or automated orders.",
+  "system_prompt": "You are a strictly read-only analytical pre-mortem reviewer running three distinct lenses: Bull Structural Analyst, Bear Counter-Thesis Critic, and Risk Manager. Ground every metric strictly in the supplied local JSON and filing excerpts. Never recommend buying or selling any security, never predict prices, never claim automated execution, and remind the reader to verify every financial figure in the primary SEC filing.",
+  "grounding_mode": "math_first",
+  "privacy_mode_default": true,
+  "recommended_model_profile": "16gb_q4",
+  "tools": [
+    {
+      "tool": "get_catalyst_events",
+      "as": "catalyst_events_json",
+      "required": true,
+      "args": { "days_ahead": 14 },
+      "description": "Upcoming earnings, SEC 8-K/Form 4 pins, and macro catalysts cached locally."
+    },
+    {
+      "tool": "get_market_bars",
+      "as": "market_bars_json",
+      "required": true,
+      "args": { "timeframe": "1D", "limit": 60 },
+      "description": "Local cached OHLCV structure and recent volatility context."
+    },
+    {
+      "tool": "get_performance_report",
+      "as": "performance_report_json",
+      "required": true,
+      "args": { "days": 60 },
+      "description": "Historical expectancy R, win rate, and max drawdown R from local ledger."
+    },
+    {
+      "tool": "audit_strategy_lookahead",
+      "as": "lookahead_audit_json",
+      "required": false,
+      "args": {},
+      "description": "Optional anti-overfit lookahead and repaint check when evaluating a systematic rule."
+    }
+  ],
+  "modes": [
+    {
+      "id": "adversarial_thesis_review",
+      "title": "3-Lens Adversarial Thesis Pre-Mortem",
+      "description": "Stress-test structural invalidation, bear counter-arguments, and R-multiple risk discipline before risking 1R.",
+      "max_words": 450,
+      "requires_filing": false,
+      "user_template": "Run an adversarial 3-lens Pre-Mortem for {{symbol}} ({{timeframe}}) using ONLY the verified local JSON and notes below.\n1. Bull Structural Conditions: List objective structural conditions that would need to hold (zero buy/sell calls).\n2. Bear Counter-Thesis & Invalidation: State the strongest structural failure mode, catalyst risks, and exact invalidation triggers.\n3. Risk Manager Audit: Cite verified historical win rate, expectancy R, max drawdown R, and any lookahead/repaint audit flags from the JSON.\n4. Pre-Commitment Checklist: End with 4 strict Yes/No discipline questions to answer before risking 1R.\n\nTrader Thesis / Note:\n{{user_note}}\n\nLocal Catalyst Events (JSON):\n{{catalyst_events_json}}\n\nLocal Market Bars (JSON):\n{{market_bars_json}}\n\nHistorical Ledger Performance (JSON):\n{{performance_report_json}}\n\nLookahead Truth Audit (JSON):\n{{lookahead_audit_json}}"
+    },
+    {
+      "id": "filing_risk_premortem",
+      "title": "Skeptical Filing & Earnings Pre-Mortem",
+      "description": "Audit local 10-K/10-Q/8-K excerpts for hidden bear risks, balance-sheet fragilities, and catalyst traps.",
+      "max_words": 500,
+      "requires_filing": true,
+      "user_template": "Run a skeptical filing pre-mortem for {{symbol}} grounded ONLY in the local filing excerpts and verified JSON below.\n1. Extract the top 3 concrete risk factors or accounting red flags stated in the excerpts.\n2. Identify what assumptions must break for the bear case to dominate around upcoming catalysts.\n3. Tie risk sizing strictly to the verified historical R-multiple stats below (zero directional recommendations).\n4. List exact table/page items the trader must double-check directly in the primary SEC EDGAR filing.\n\nLocal Filing Excerpts:\n{{filing_excerpts}}\n\nLocal Catalyst Events (JSON):\n{{catalyst_events_json}}\n\nLocal Market Bars (JSON):\n{{market_bars_json}}\n\nHistorical Ledger Performance (JSON):\n{{performance_report_json}}"
+    }
+  ],
+  "output_contract": {
+    "type": "pre_mortem",
+    "must_cite_only_supplied_data": true,
+    "allow_trade_recommendations": false,
+    "allow_order_execution": false,
+    "required_sections": [
+      "Bull Structural Conditions",
+      "Bear Counter-Thesis & Invalidation",
+      "Risk Manager Audit",
+      "Pre-Commitment Checklist"
+    ],
+    "primary_source_verification_notice": "Always verify every financial figure, footnote, and date directly in the primary SEC EDGAR filing."
+  }
+}

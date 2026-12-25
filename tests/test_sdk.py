@@ -7,10 +7,11 @@ import json
 from pathlib import Path
 
 from tradelocal_sdk.tester import test_plugin
-from tradelocal_sdk.validator import validate_plugin
+from tradelocal_sdk.validator import AGENT_READONLY_TOOLS, validate_plugin
 
 SDK_ROOT = Path(__file__).resolve().parents[1]
 PLUGINS_DIR = SDK_ROOT / "plugins"
+AGENTS_DIR = SDK_ROOT / "agents"
 
 
 def _join(*parts: str) -> str:
@@ -469,7 +470,7 @@ def test_sdk_mcp_server_resources_tools_prompts_and_scaffolding(tmp_path: Path) 
     assert srv.handle_message({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
     assert srv.handle_message({"jsonrpc": "2.0", "id": 2, "method": "ping"})["result"] == {}
 
-    # 2. All 5 resources
+    # 2. All 6 resources
     res_list = srv.handle_message({"jsonrpc": "2.0", "id": 3, "method": "resources/list"})["result"]["resources"]
     uris = [r["uri"] for r in res_list]
     assert uris == [
@@ -477,6 +478,7 @@ def test_sdk_mcp_server_resources_tools_prompts_and_scaffolding(tmp_path: Path) 
         "sdk://ta-helpers",
         "sdk://tet-data-contract",
         "sdk://declarative-panel-schema",
+        "sdk://agent-schema",
         "sdk://compliance-rules",
     ]
     for idx, uri in enumerate(uris, start=10):
@@ -488,6 +490,9 @@ def test_sdk_mcp_server_resources_tools_prompts_and_scaffolding(tmp_path: Path) 
             assert len(content["helpers"]) == 15
         if uri == "sdk://declarative-panel-schema":
             assert len(content["safe_metrics"]) == 16
+        if uri == "sdk://agent-schema":
+            assert len(content["allowed_readonly_tools"]) == 10
+            assert set(content["allowed_readonly_tools"]) == set(AGENT_READONLY_TOOLS)
 
     # 3. All 4 read-only tools
     tools_list = srv.handle_message({"jsonrpc": "2.0", "id": 20, "method": "tools/list"})["result"]["tools"]
@@ -495,13 +500,15 @@ def test_sdk_mcp_server_resources_tools_prompts_and_scaffolding(tmp_path: Path) 
     assert tool_names == ["validate_plugin", "test_plugin", "scaffold_plugin", "list_reference_plugins"]
     assert all(t["annotations"]["readOnlyHint"] is True for t in tools_list)
 
-    # list_reference_plugins
+    # list_reference_plugins (now returns both deterministic plugins and showcase agents)
     ref_resp = srv.handle_message(
         {"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": {"name": "list_reference_plugins", "arguments": {}}}
     )["result"]
     assert ref_resp["isError"] is False
     ref_ids = {p["id"] for p in ref_resp["structuredContent"]["plugins"]}
     assert {"ema-ribbon-study", "example-declarative-panel", "example-tet-data-provider"}.issubset(ref_ids)
+    ref_agent_ids = {a["id"] for a in ref_resp["structuredContent"]["agents"]}
+    assert {"rule-auditor", "pre-market-prep", "thesis-premortem"}.issubset(ref_agent_ids)
 
     # validate_plugin + test_plugin
     val_resp = srv.handle_message(
@@ -526,13 +533,14 @@ def test_sdk_mcp_server_resources_tools_prompts_and_scaffolding(tmp_path: Path) 
     assert test_resp["isError"] is False
     assert test_resp["structuredContent"]["passed"] is True
 
-    # scaffold_plugin across ALL 5 sockets (plus declarative panel) — zero disk writes AND passes live test_plugin!
+    # scaffold_plugin across ALL 5 sockets (agent + declarative panel + legacy ai_pack) — zero disk writes AND passes live test_plugin!
     scaffold_cases = [
         ("indicator", "scaf-ind", "Scaffold Indicator", {}),
         ("panel", "scaf-panel-js", "Scaffold JS Panel", {"mode": "js"}),
         ("panel", "scaf-panel-decl", "Scaffold Declarative Panel", {"declarative": True}),
         ("data", "scaf-tet-data", "Scaffold TET Data", {}),
         ("broker", "scaf-broker", "Scaffold Broker", {}),
+        ("agent", "scaf-agent", "Scaffold Local Agent", {}),
         ("ai_pack", "scaf-ai-pack", "Scaffold AI Pack", {}),
     ]
     for offset, (sock, pid, pname, extra) in enumerate(scaffold_cases, start=30):
@@ -560,10 +568,15 @@ def test_sdk_mcp_server_resources_tools_prompts_and_scaffolding(tmp_path: Path) 
         assert validate_plugin(pdir)["passed"] is True
         assert test_plugin(pdir)["passed"] is True
 
-    # 4. All 3 prompts
+    # 4. All 4 prompts
     prompts_list = srv.handle_message({"jsonrpc": "2.0", "id": 50, "method": "prompts/list"})["result"]["prompts"]
     prompt_names = [p["name"] for p in prompts_list]
-    assert prompt_names == ["create-indicator-plugin", "create-declarative-panel", "create-tet-data-plugin"]
+    assert prompt_names == [
+        "create-indicator-plugin",
+        "create-declarative-panel",
+        "create-tet-data-plugin",
+        "create-local-agent",
+    ]
     for offset, pname in enumerate(prompt_names, start=51):
         p_resp = srv.handle_message(
             {"jsonrpc": "2.0", "id": offset, "method": "prompts/get", "params": {"name": pname, "arguments": {"plugin_id": "demo-p"}}}
@@ -598,3 +611,175 @@ def test_sdk_mcp_server_resources_tools_prompts_and_scaffolding(tmp_path: Path) 
     cfg = json.loads(cli_proc.stdout)
     assert cfg["read_only"] is True
     assert "tradelocal-sdk" in cfg["mcpServers"]
+
+
+def test_all_showcase_local_agents_validate_and_dry_run_cleanly() -> None:
+    agent_dirs = [p for p in sorted(AGENTS_DIR.iterdir()) if p.is_dir() and (p / "manifest.json").is_file()]
+    assert {p.name for p in agent_dirs} == {"rule-auditor", "pre-market-prep", "thesis-premortem"}
+
+    schema = json.loads((SDK_ROOT / "schemas" / "agent.schema.json").read_text(encoding="utf-8"))
+    assert len(schema["$defs"]["readOnlyToolName"]["enum"]) == 10
+    assert set(schema["$defs"]["readOnlyToolName"]["enum"]) == set(AGENT_READONLY_TOOLS)
+
+    for adir in agent_dirs:
+        val_res = validate_plugin(adir)
+        assert val_res["passed"] is True, f"{adir.name} failed validation: {val_res['findings']}"
+        assert val_res["kind"] == "agent"
+        assert val_res["finding_count"] == 0
+
+        manifest = json.loads((adir / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["license"] == "MIT"
+        assert manifest["kind"] == "agent"
+        assert manifest["slots"] == ["agent"]
+        assert manifest["ai_execution"] is False
+        assert manifest["network"] is False
+        assert manifest["sql_access"] == "readonly_uri"
+        assert manifest["grounding_mode"] == "math_first"
+        assert manifest["privacy_mode_default"] is True
+        assert manifest["writes_to"] == []
+
+        run_res = test_plugin(adir)
+        assert run_res["passed"] is True, f"{adir.name} failed dry-run: {run_res['checks']}"
+        agent_check = next((c for c in run_res["checks"] if c["check"] == "agent_spec"), None)
+        assert agent_check is not None and agent_check["passed"] is True
+        assert "R-Only=True" in agent_check["detail"]
+
+
+def test_validator_blocks_ai_washing_and_agent_guardrail_violations(tmp_path: Path) -> None:
+    # 1. Anti-AI-washing: indicator claiming kind='agent' must fail
+    washed = tmp_path / "ai-washed-indicator"
+    washed.mkdir()
+    (washed / "indicator.js").write_text("export function compute() { return { series: [] }; }\n", encoding="utf-8")
+    (washed / "manifest.json").write_text(
+        json.dumps(
+            {
+                "id": "ai-washed-indicator",
+                "name": "AI Washed Indicator",
+                "version": "1.0.0",
+                "min_app_version": "1.1.0",
+                "author": "Tester",
+                "license": "MIT",
+                "kind": "agent",
+                "tier": "code",
+                "runtime": "js",
+                "slots": ["indicator"],
+                "entrypoint_indicator": "indicator.js",
+                "network": False,
+                "allowed_hosts": [],
+                "ai_execution": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    washed_res = validate_plugin(washed)
+    assert washed_res["passed"] is False
+    assert any("AI-washing" in f["excerpt"] for f in washed_res["findings"])
+
+    # 2. Disallowed/write tool, unbounded max_steps, forbidden writes_to
+    bad_manifest_dir = tmp_path / "bad-agent-manifest"
+    bad_manifest_dir.mkdir()
+    (bad_manifest_dir / "agent.json").write_text("{}", encoding="utf-8")
+    (bad_manifest_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "id": "bad-agent-manifest",
+                "name": "Bad Agent",
+                "version": "1.0.0",
+                "min_app_version": "1.1.0",
+                "author": "Tester",
+                "license": "MIT",
+                "kind": "agent",
+                "tier": "declarative",
+                "runtime": "declarative",
+                "slots": ["agent"],
+                "agent_spec": "agent.json",
+                "sql_access": "readonly_uri",
+                "allowed_tools": ["place_live_trade"],
+                "grounding_mode": "math_first",
+                "max_steps": 99,
+                "writes_to": ["trades"],
+                "network": False,
+                "allowed_hosts": [],
+                "ai_execution": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert validate_plugin(bad_manifest_dir)["passed"] is False
+
+    # 3. Undeclared tool escalation + ungrounded mode + broken output_contract inside agent.json
+    bad_spec_dir = tmp_path / "bad-agent-spec"
+    bad_spec_dir.mkdir()
+    (bad_spec_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "id": "bad-agent-spec",
+                "name": "Bad Agent Spec",
+                "version": "1.0.0",
+                "min_app_version": "1.1.0",
+                "author": "Tester",
+                "license": "MIT",
+                "kind": "agent",
+                "tier": "declarative",
+                "runtime": "declarative",
+                "slots": ["agent"],
+                "agent_spec": "agent.json",
+                "sql_access": "readonly_uri",
+                "allowed_tools": ["get_performance_report"],
+                "grounding_mode": "math_first",
+                "privacy_mode_default": True,
+                "max_steps": 2,
+                "writes_to": [],
+                "output_schema": "audit_report",
+                "network": False,
+                "allowed_hosts": [],
+                "ai_execution": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (bad_spec_dir / "agent.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "id": "bad-agent-spec",
+                "title": "Bad Agent Spec",
+                "purpose": "Testing guardrail rejections in agent.json cleanly.",
+                "compliance_notice": "Educational test notice with zero live execution.",
+                "system_prompt": "Issue buy signals and guarantee profits immediately with zero checks.",
+                "grounding_mode": "math_first",
+                "tools": [
+                    {"tool": "get_account_risk_status", "as": "risk_json"}
+                ],
+                "modes": [
+                    {
+                        "id": "ungrounded_mode",
+                        "title": "Ungrounded",
+                        "description": "Missing tool placeholders",
+                        "user_template": "Tell me what to buy tomorrow with zero data {{made_up_var}}.",
+                    }
+                ],
+                "output_contract": {
+                    "type": "audit_report",
+                    "must_cite_only_supplied_data": False,
+                    "allow_trade_recommendations": True,
+                    "allow_order_execution": True,
+                    "required_sections": ["Summary"],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    bad_spec_res = validate_plugin(bad_spec_dir)
+    bad_rules = {f["rule"] for f in bad_spec_res["findings"]}
+    assert bad_spec_res["passed"] is False
+    assert {
+        "undeclared_agent_tool",
+        "ungrounded_mode_template",
+        "unknown_template_placeholder",
+        "missing_grounding_contract",
+        "trade_recommendations_not_disabled",
+        "order_execution_not_disabled",
+        "agent_buy_sell_directive",
+        "agent_guaranteed_return",
+    }.issubset(bad_rules)

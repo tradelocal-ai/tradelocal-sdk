@@ -1,0 +1,32 @@
+{
+  "id": "rule-auditor",
+  "name": "Rule & Behavioral Auditor",
+  "version": "1.0.0",
+  "min_app_version": "1.1.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "kind": "agent",
+  "tier": "declarative",
+  "runtime": "declarative",
+  "runs_on": "desktop",
+  "slots": ["agent"],
+  "agent_spec": "agent.json",
+  "permissions": ["read:ledger_readonly"],
+  "sql_access": "readonly_uri",
+  "allowed_tools": [
+    "get_performance_report",
+    "get_account_risk_status",
+    "get_trade_context",
+    "search_journal_notes"
+  ],
+  "writes_to": [],
+  "grounding_mode": "math_first",
+  "privacy_mode_default": true,
+  "max_steps": 3,
+  "model_profile": "8gb_q4",
+  "output_schema": "audit_report",
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "100% offline math-first Local Agent auditing Cost of Tilt, daily cap breaches, MAE/MFE exit leaks, fee drag, and post-session rule adherence strictly from local SQLite JSON."
+}

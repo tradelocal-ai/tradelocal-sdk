@@ -3,13 +3,13 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""End-to-end AI-proof self-test harness for TradeLocal.ai plugins.
+"""End-to-end AI-proof self-test harness for TradeLocal.ai Deterministic Plugins & Local Agents.
 
 Runs:
 1. Static schema, safety & compliance checks (`validate_plugin`).
-2. Declarative JSON contract checks (`prompts.json`, `adapter.json`, `connector.json`).
+2. Declarative JSON contract checks (`agent.json` math-first dry-run + R-Only privacy check, `panel.json`, `prompts.json`, `adapter.json`, `connector.json`).
 3. Live Universal JS execution via Node (`indicator.js` compute() + `panel.js` mount()) against 120 multi-day OHLCV bars.
-4. Live Python execution via MockPluginContext (`register(ctx)`, chart studies, broker callbacks, GET plugin routes).
+4. Live Python execution via MockPluginContext (`register(ctx)`, chart studies, TET data providers, broker callbacks, GET plugin routes).
 """
 
 from __future__ import annotations
@@ -24,7 +24,135 @@ import shutil
 import subprocess
 from typing import Any
 
-from tradelocal_sdk.validator import validate_panel_spec, validate_plugin
+from tradelocal_sdk.validator import (
+    TEMPLATE_PLACEHOLDER_RE,
+    validate_agent_spec,
+    validate_panel_spec,
+    validate_plugin,
+)
+
+_DOLLAR_SUFFIXES: tuple[str, ...] = ("_usd", "_dollars", "_pnl", "_balance", "_equity", "_fees")
+
+
+def _redact_dollar_fields(data: Any) -> Any:
+    if isinstance(data, dict):
+        out: dict[str, Any] = {}
+        for k, v in data.items():
+            low = str(k).strip().lower()
+            if low in {"net_pnl", "gross_pnl", "pnl", "fees", "fee", "equity", "balance"} or any(
+                low.endswith(sfx) for sfx in _DOLLAR_SUFFIXES
+            ):
+                continue
+            out[k] = _redact_dollar_fields(v)
+        return out
+    if isinstance(data, list):
+        return [_redact_dollar_fields(item) for item in data]
+    return data
+
+
+def _mock_readonly_tool_output(tool_name: str, bars: list[dict[str, Any]]) -> dict[str, Any]:
+    """Deterministic fixture payloads for the 10 read-only tradelocal-mcp tools."""
+    last_bar = bars[-1] if bars else {"close": 100.0, "high": 101.0, "low": 99.0, "ts_utc": "2026-12-25T00:00:00Z"}
+    payloads: dict[str, dict[str, Any]] = {
+        "query_trading_db": {
+            "read_only": True,
+            "row_count": 2,
+            "rows": [
+                {"session_bucket": "ny_open", "trades": 14, "expectancy_r": 0.42, "net_pnl_usd": 1420.0},
+                {"session_bucket": "outside_window", "trades": 6, "expectancy_r": -0.68, "net_pnl_usd": -980.0},
+            ],
+        },
+        "get_performance_report": {
+            "window_days": 30,
+            "trade_count": 32,
+            "win_rate_pct": 53.1,
+            "profit_factor": 1.64,
+            "expectancy_r": 0.24,
+            "max_drawdown_r": -3.1,
+            "avg_mae_r": -0.48,
+            "avg_mfe_r": 1.62,
+            "capture_efficiency_pct": 58.4,
+            "cost_of_tilt_r": -2.4,
+            "cost_of_tilt_usd": -720.0,
+            "net_pnl_usd": 2280.0,
+            "total_fees_usd": 148.5,
+            "session_buckets": [
+                {"bucket": "ny_open", "trades": 22, "expectancy_r": 0.41, "rule_breaks": 1},
+                {"bucket": "outside_window", "trades": 10, "expectancy_r": -0.52, "rule_breaks": 4},
+            ],
+        },
+        "run_monte_carlo_stress_test": {
+            "iterations": 2000,
+            "median_end_r": 7.4,
+            "p95_max_drawdown_r": -6.2,
+            "risk_of_ruin_pct": 1.8,
+        },
+        "get_trade_context": {
+            "recent_trades": [
+                {
+                    "trade_id": 101,
+                    "symbol": "MNQH27",
+                    "direction": "LONG",
+                    "r_multiple": 1.8,
+                    "followed_plan": True,
+                    "mistake_tag": "none",
+                    "net_pnl_usd": 540.0,
+                },
+                {
+                    "trade_id": 102,
+                    "symbol": "MNQH27",
+                    "direction": "SHORT",
+                    "r_multiple": -1.4,
+                    "followed_plan": False,
+                    "mistake_tag": "revenge_after_loss",
+                    "net_pnl_usd": -420.0,
+                },
+            ]
+        },
+        "search_journal_notes": {
+            "matches": [
+                {
+                    "date_utc": "2026-12-23",
+                    "setup_tag": "opening_drive",
+                    "mistake_tag": "moved_stop",
+                    "note": "Chased third entry after two consecutive stops.",
+                }
+            ]
+        },
+        "get_market_bars": {
+            "symbol": "MNQH27",
+            "timeframe": "1H",
+            "bar_count": len(bars),
+            "last_close": last_bar["close"],
+            "session_high": max(float(b["high"]) for b in bars[-24:]) if bars else 101.0,
+            "session_low": min(float(b["low"]) for b in bars[-24:]) if bars else 99.0,
+            "last_ts_utc": last_bar["ts_utc"],
+        },
+        "get_catalyst_events": {
+            "upcoming_events": [
+                {"ts_utc": "2026-12-26T13:30:00Z", "category": "macro", "title": "Scheduled Macro Release", "source": "local_cache"}
+            ],
+            "filing_count": 1,
+        },
+        "get_account_risk_status": {
+            "account_label": "Primary",
+            "account_balance_usd": 25400.0,
+            "daily_loss_cap_r": -2.0,
+            "daily_loss_used_r": -0.5,
+            "drawdown_remaining_r": 6.5,
+            "drawdown_remaining_usd": 1950.0,
+            "max_trades_per_session": 3,
+            "recent_cap_breaches": 1,
+        },
+        "audit_strategy_lookahead": {
+            "lookahead_detected": False,
+            "repaint_detected": False,
+            "walk_forward_efficiency": 0.72,
+            "tested_bars": len(bars),
+        },
+        "validate_plugin_manifest": {"passed": True, "finding_count": 0},
+    }
+    return payloads.get(tool_name, {"tool": tool_name, "ok": True})
 
 
 def make_fixture_bars(count: int = 120) -> list[dict[str, Any]]:
@@ -316,7 +444,7 @@ def _test_python_module(plugin_dir: Path, manifest: dict[str, Any], bars: list[d
     return checks
 
 
-def _test_declarative_specs(plugin_dir: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]:
+def _test_declarative_specs(plugin_dir: Path, manifest: dict[str, Any], bars: list[dict[str, Any]]) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
     if manifest.get("prompt_spec"):
         try:
@@ -363,6 +491,57 @@ def _test_declarative_specs(plugin_dir: Path, manifest: dict[str, Any]) -> list[
         except Exception as exc:
             checks.append({"check": "panel_spec", "passed": False, "detail": str(exc)[:240]})
 
+    if manifest.get("agent_spec"):
+        try:
+            rel_agent = str(manifest["agent_spec"])
+            raw = json.loads((plugin_dir / rel_agent).read_text(encoding="utf-8"))
+            findings = validate_agent_spec(raw, manifest=manifest, rel_path=rel_agent)
+            if findings:
+                raise ValueError("; ".join(f"{f.rule}: {f.excerpt}" for f in findings[:4]))
+
+            privacy_default = bool(manifest.get("privacy_mode_default", raw.get("privacy_mode_default", True)))
+            hydrated_map: dict[str, str] = {
+                "symbol": "MNQH27",
+                "timeframe": "1H",
+                "days": "30",
+                "filing_excerpts": "Sample local 10-Q risk factor excerpt for dry-run validation.",
+                "user_note": "Followed plan on trade 1; hesitated on trade 2.",
+                "account_label": "Primary",
+            }
+            for binding in raw.get("tools") or []:
+                tool_out = _mock_readonly_tool_output(str(binding["tool"]), bars)
+                if privacy_default:
+                    tool_out = _redact_dollar_fields(tool_out)
+                    tool_out["privacy_mode"] = "R_ONLY"
+                serialized = json.dumps(tool_out, sort_keys=True)
+                if privacy_default:
+                    for leak_key in ('"net_pnl_usd"', '"account_balance_usd"', '"cost_of_tilt_usd"', '"total_fees_usd"'):
+                        if leak_key in serialized:
+                            raise ValueError(f"R-Only privacy redaction leaked {leak_key}.")
+                hydrated_map[str(binding["as"])] = serialized
+
+            modes = raw.get("modes") or []
+            for mode in modes:
+                rendered = str(mode["user_template"])
+                for key, val in hydrated_map.items():
+                    rendered = rendered.replace("{{" + key + "}}", val)
+                unresolved = TEMPLATE_PLACEHOLDER_RE.findall(rendered)
+                if unresolved:
+                    raise ValueError(f"Mode {mode['id']!r} left unresolved placeholders: {unresolved}")
+
+            checks.append(
+                {
+                    "check": "agent_spec",
+                    "passed": True,
+                    "detail": (
+                        f"{len(raw.get('tools') or [])} tools, {len(modes)} modes, "
+                        f"R-Only={privacy_default}, max_steps={manifest.get('max_steps')}"
+                    ),
+                }
+            )
+        except Exception as exc:
+            checks.append({"check": "agent_spec", "passed": False, "detail": str(exc)[:240]})
+
     return checks
 
 
@@ -380,7 +559,7 @@ def test_plugin(plugin_dir: Path) -> dict[str, Any]:
     if static_report["passed"]:
         manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
         bars = make_fixture_bars(120)
-        checks.extend(_test_declarative_specs(root, manifest))
+        checks.extend(_test_declarative_specs(root, manifest, bars))
         checks.extend(_test_js_module(root, manifest, bars))
         checks.extend(_test_python_module(root, manifest, bars))
 

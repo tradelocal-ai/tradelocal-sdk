@@ -1,35 +1,59 @@
-# Build a Plugin with `tradelocal-sdk` (5 Clean Sockets)
+# Build Local Agents & Deterministic Plugins with `tradelocal-sdk`
 
-TradeLocal.ai plugins plug into **5 clean, versioned sockets** with a strict trust boundary and crash isolation so a broken plugin can never crash Core charts or corrupt `data/trading.db`.
+TradeLocal.ai runs on a strict **2-Layer Extensibility Architecture**:
 
-## The 5 Sockets
+> **Probabilistic upstream, deterministic downstream.**
+> **Agents think. Plugins compute. You pull the trigger.**
 
-1. **`indicator` (Universal JS — Runs on Web + Desktop):**
+- **Deterministic Plugins (`kind: "plugin"`)** handle zero-drift computation: chart overlays, panels, data feeds, CSV maps, and loopback connectors.
+- **Local Agents (`kind: "agent"`)** handle bounded reasoning: auditing discipline, prepping pre-market guardrails, and stress-testing theses strictly from deterministic tool outputs (`?mode=ro` SQLite + 10 read-only `tradelocal-mcp` tools).
+
+Never label a deterministic indicator, CSV parser, or data fetcher as an `"agent"` — `tradelocal-sdk` rejects AI-washing at manifest validation time.
+
+---
+
+## The 5 Canonical Sockets
+
+### Upstream — Local Agents (`kind: "agent"`)
+
+1. **`agent` (Declarative JSON `agent.json` — Safe Under Restricted Mode ON):**
+   - Declare `"kind": "agent"`, `"tier": "declarative"`, `"runtime": "declarative"`, `"slots": ["agent"]`, `"agent_spec": "agent.json"`.
+   - Declare strict guardrails in `manifest.json`:
+     - `"sql_access": "readonly_uri"` (`?mode=ro` + `PRAGMA query_only = ON` + `LIMIT <= 200` + `3.0s` timeout)
+     - `"allowed_tools"`: explicit subset of the **10 read-only `tradelocal-mcp` tools** (`query_trading_db`, `get_performance_report`, `run_monte_carlo_stress_test`, `get_trade_context`, `search_journal_notes`, `get_market_bars`, `get_catalyst_events`, `get_account_risk_status`, `audit_strategy_lookahead`, `validate_plugin_manifest`)
+     - `"grounding_mode": "math_first"` (Core executes every declared tool before the LLM sees a token)
+     - `"privacy_mode_default": true` (R-Only mode strips dollar balances, P&L, fees, and dollar drawdowns by default)
+     - `"max_steps": 1..6` (bounded — zero infinite loops)
+     - `"writes_to": []` (read-only by default; only human-Apply `"suggested_tags"` or `"agent_notes"` permitted)
+     - `"network": false`, `"allowed_hosts": []`, `"ai_execution": false`
+   - References: [`agents/rule-auditor/`](agents/rule-auditor/), [`agents/pre-market-prep/`](agents/pre-market-prep/), [`agents/thesis-premortem/`](agents/thesis-premortem/).
+   - *(Legacy `"ai_pack"` / `"ai_prompt_pack"` prompt packs remain 100% supported — see [`plugins/trader-review-prompts/`](plugins/trader-review-prompts/).)*
+
+### Downstream — Deterministic Plugins (`kind: "plugin"`)
+
+2. **`indicator` (Universal JS — Runs on Web + Desktop):**
    - Declare `"slots": ["indicator"]`, `"runtime": "js"`, `"entrypoint_indicator": "indicator.js"`.
    - Export `compute(bars, params, ctx)` returning `{ series, lines, zones, markers, summary }`.
    - Includes a built-in frozen, zero-dependency MIT technical analysis helper toolkit on both `ctx.ta` and global `ta` (see below).
    - Reference: [`plugins/ema-ribbon-study/`](plugins/ema-ribbon-study/).
-2. **`panel` (Universal JS OR Pure-JSON Declarative — Runs on Web + Desktop):**
+3. **`panel` (Universal JS OR Pure-JSON Declarative — Runs on Web + Desktop):**
    - **Universal JS:** Declare `"slots": ["panel"]`, `"runtime": "js"`, `"entrypoint_ui": "panel.js"`, and export `mount(container, ctx)` receiving `{ host, ta, getBars, getSymbol, getTimeframe, esc, getSetting, setSetting, showToast }`. Reference: [`plugins/session-levels-lite/`](plugins/session-levels-lite/).
    - **Declarative JSON (Zero Script — Safe under Restricted Mode ON):** Declare `"tier": "declarative"`, `"runtime": "declarative"`, `"runs_on": "web_desktop"`, `"slots": ["panel"]`, `"panel_spec": "panel.json"`, `"network": false`. Compose `kpi_row` (max 3), `badge_strip`, `metric_list`, `bar_table`, and plain-text `callout` widgets against 16 built-in safe metric tokens (`schemas/panel.schema.json`). Reference: [`plugins/example-declarative-panel/`](plugins/example-declarative-panel/).
-3. **`data` (Local Python — Desktop, OpenBB-V5 Style TET Contract):**
+4. **`data` (Local Python — Desktop, OpenBB-V5 Style TET Contract):**
    - Declare `"slots": ["data"]` (or `"data_provider"` / `"event_source"`), `"entrypoint_py": "plugin.py"`.
    - Implement the 3-stage **TET (Transform -> Extract -> Transform)** pipeline: `transform_query(symbol, timeframe, limit, as_of_ts_utc=None)` -> `extract_raw(query, ctx=None)` -> `normalize_records(raw_records, query)` enforcing strict `bar["ts_utc"] <= query["as_of_ts_utc"]` anti-lookahead hygiene.
-   - Register via `ctx.register_hook("data", {...})` or `ctx.register_event_source(...)`.
    - Route ALL outbound calls through `ctx.http_get(url)` with exact hostnames in `"allowed_hosts"`. Read keys via `ctx.get_secret("KEY_NAME")`.
    - References: [`plugins/example-tet-data-provider/`](plugins/example-tet-data-provider/), [`plugins/tradelocal-news-calendar/`](plugins/tradelocal-news-calendar/), [`plugins/tradelocal-edgar-events/`](plugins/tradelocal-edgar-events/).
-4. **`broker` (Local Python — Desktop Loopback):**
+5. **`broker` (Local Python — Desktop Loopback):**
    - Declare `"slots": ["broker"]`, `"connector_spec": "connector.json"`, `"entrypoint_py": "plugin.py"`, `"ai_execution": false`.
    - Register via `ctx.register_broker_connector({...})` with lifecycle callbacks (`on_connect`, `on_disconnect`, `on_submit`, `on_cancel`, `on_update`).
    - Reference: [`plugins/local-gateway-reference/`](plugins/local-gateway-reference/).
-5. **`ai_pack` (Declarative JSON — Zero Code):**
-   - Declare `"tier": "declarative"`, `"slots": ["ai_pack"]`, `"prompt_spec": "prompts.json"`.
-   - Pure JSON read-only SQLite review templates using `{{ledger_summary_json}}` and `{{session_aggregates_json}}`.
-   - Reference: [`plugins/trader-review-prompts/`](plugins/trader-review-prompts/).
+
+---
 
 ## Built-In MIT `ta.*` Helper Toolkit (Universal JS)
 
-Every Universal JS `indicator` and `panel` plugin automatically receives a frozen, zero-dependency, MIT-licensed `ta` helper object on both `ctx.ta` and `globalThis.ta` (inside the Desktop runtime, Web Charts Web Worker sandbox, and `tradelocal_sdk` local test runner):
+Every Universal JS `indicator` and `panel` plugin automatically receives a frozen, zero-dependency, MIT-licensed `ta` helper object on both `ctx.ta` and `globalThis.ta`:
 
 | Helper | Signature | Returns |
 | :--- | :--- | :--- |
@@ -43,37 +67,13 @@ Every Universal JS `indicator` and `panel` plugin automatically receives a froze
 | | `ta.crossover(a, b)`, `ta.crossunder(a, b)` | `boolean[]` (supports series or scalar threshold) |
 | | `ta.prev(values, shift = 1)` | shifted array (`null`-padded) |
 
-Series helpers (`sma`, `ema`, `rma`, `rsi`, `macd`, `bollinger`, `stdev`, `highest`, `lowest`) accept either a `number[]` array or raw OHLCV `bars` (automatically extracting `.close`).
+Series helpers accept either a `number[]` array or raw OHLCV `bars` (automatically extracting `.close`).
 
-```js
-export const meta = { id: "ema-rsi-signal", name: "EMA + RSI Signal", params: { fast: 9, slow: 21, rsiLen: 14 } };
-
-export function compute(bars, params, ctx) {
-  const closes = bars.map((b) => b.close);
-  const fast = ctx.ta.ema(closes, params.fast);
-  const slow = ctx.ta.ema(closes, params.slow);
-  const rsi = ctx.ta.rsi(closes, params.rsiLen);
-  const bullCross = ctx.ta.crossover(fast, slow);
-
-  const markers = [];
-  for (let i = 0; i < bars.length; i++) {
-    if (bullCross[i] && rsi[i] != null && rsi[i] < 70) {
-      markers.push({ time: bars[i].time, price: bars[i].low, position: "belowBar", color: "#6AB070", text: "Cross +" });
-    }
-  }
-  return {
-    series: [
-      { id: "fast", name: `EMA ${params.fast}`, color: "#E5C983", values: fast },
-      { id: "slow", name: `EMA ${params.slow}`, color: "#38BDF8", values: slow },
-    ],
-    markers,
-  };
-}
-```
+---
 
 ## Read-Only MIT SDK MCP Server (`tradelocal-sdk-mcp`)
 
-Give Claude Code, Cursor, Codex, or Antigravity direct read-only access to the 5-socket schemas, all 15 `ctx.ta.*` signatures, the TET data contract, `panel.schema.json`, in-memory scaffolding, and live self-testing:
+Give Claude Code, Cursor, Codex, or Antigravity direct read-only access to the 2-layer architecture, `agent.schema.json`, `panel.schema.json`, all 15 `ctx.ta.*` signatures, the TET data contract, in-memory scaffolding, and live self-testing:
 
 ```bash
 # Print ready-to-paste MCP client JSON configuration
@@ -83,21 +83,25 @@ python3 -m tradelocal_sdk mcp-config --json
 python3 -m tradelocal_sdk mcp
 ```
 
-- **5 Resources:** `sdk://sockets`, `sdk://ta-helpers`, `sdk://tet-data-contract`, `sdk://declarative-panel-schema`, `sdk://compliance-rules`
-- **4 Read-Only Tools:** `validate_plugin`, `test_plugin`, `scaffold_plugin` (in-memory only, zero disk writes), `list_reference_plugins`
-- **3 Authoring Prompts:** `create-indicator-plugin`, `create-declarative-panel`, `create-tet-data-plugin`
+- **6 Resources:** `sdk://sockets`, `sdk://ta-helpers`, `sdk://tet-data-contract`, `sdk://declarative-panel-schema`, `sdk://agent-schema`, `sdk://compliance-rules`
+- **4 Read-Only Tools:** `validate_plugin`, `test_plugin`, `scaffold_plugin` (in-memory only, zero disk writes; supports `agent`, `indicator`, `panel`, `declarative_panel`, `data`, `broker`, and legacy `ai_pack`), `list_reference_plugins` (returns both `plugins` and `agents`)
+- **4 Authoring Prompts:** `create-indicator-plugin`, `create-declarative-panel`, `create-tet-data-plugin`, `create-local-agent`
 
-## Two-Layer Trust Boundary
+---
 
-- **Official Verified Free Plugins:** Offline Universal JS indicators/panels and declarative specs run safely out of the box even while Restricted Mode is ON.
-- **Community & Local Plugins (`plugins_local/`):** Tier A declarative JSON runs safely by default. Tier B code plugins (Python/JS) stay blocked while Restricted Mode is ON until you opt in explicitly.
+## Two-Layer Obsidian Trust Boundary
+
+- **Tier A (`declarative`, Restricted Mode SAFE):** Pure JSON `agent.json`, `panel.json`, `adapter.json`, and `prompts.json` specs execute zero arbitrary Python or JavaScript and run safely out of the box with Restricted Mode ON.
+- **Tier B (`code`, Behind Restricted Mode ON):** Custom Python or JS modules in `plugins_local/` share local OS user privileges (TradeLocal.ai never falsely claims cryptographic Python sandboxing) and stay blocked until the user explicitly opts out of Restricted Mode.
+
+---
 
 ## Mandatory Self-Test (For Humans & AI Assistants)
 
-Before installing or sharing any plugin, run:
+Before installing or sharing any plugin or Local Agent, run:
 
 ```bash
-python3 -m tradelocal_sdk test ./path/to/my-plugin --json
+python3 -m tradelocal_sdk test ./path/to/my-plugin-or-agent --json
 ```
 
-Pass criteria: `"passed": true`, zero compliance/AST findings, zero `core.*` imports, `"ai_execution": false`, and live execution passing against 120 fixture bars.
+Pass criteria: `"passed": true`, zero compliance/AST findings, zero `core.*` imports, `"ai_execution": false`, zero AI-washing, and live execution (or math-first + R-Only privacy dry-run for Local Agents) passing against deterministic fixtures.

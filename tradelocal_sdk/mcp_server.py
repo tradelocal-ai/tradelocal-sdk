@@ -21,6 +21,10 @@ from typing import Any, BinaryIO
 from tradelocal_sdk import __version__
 from tradelocal_sdk.tester import test_plugin as run_test_plugin
 from tradelocal_sdk.validator import (
+    AGENT_ALLOWED_WRITE_TARGETS,
+    AGENT_MODEL_PROFILES,
+    AGENT_OUTPUT_SCHEMAS,
+    AGENT_READONLY_TOOLS,
     CANONICAL_PLUGIN_SOCKETS,
     DECLARATIVE_PANEL_COLUMNS,
     DECLARATIVE_PANEL_METRICS,
@@ -320,9 +324,10 @@ def _scaffold_files(
         raw_socket = "panel"
         use_declarative_panel = True
 
-    if raw_socket not in CANONICAL_PLUGIN_SOCKETS:
+    allowed_scaffold_sockets = (*CANONICAL_PLUGIN_SOCKETS, "ai_pack")
+    if raw_socket not in allowed_scaffold_sockets:
         raise ValueError(
-            f"Unsupported socket {socket!r}. Choose one of: {', '.join(CANONICAL_PLUGIN_SOCKETS)} (or 'declarative_panel')."
+            f"Unsupported socket {socket!r}. Choose one of: {', '.join(CANONICAL_PLUGIN_SOCKETS)} (or 'declarative_panel', 'ai_pack')."
         )
 
     files: dict[str, str] = {}
@@ -684,6 +689,103 @@ def _scaffold_files(
         files["connector.json"] = json.dumps(connector, indent=2) + "\n"
         files["plugin.py"] = plugin_py
 
+    elif raw_socket == "agent":
+        resolved_mode = "declarative_agent"
+        manifest = {
+            "id": clean_id,
+            "name": clean_name,
+            "version": "1.0.0",
+            "min_app_version": "1.1.0",
+            "author": "Local Owner",
+            "license": "MIT",
+            "kind": "agent",
+            "tier": "declarative",
+            "runtime": "declarative",
+            "runs_on": "desktop",
+            "slots": ["agent"],
+            "agent_spec": "agent.json",
+            "permissions": ["read:ledger_readonly"],
+            "sql_access": "readonly_uri",
+            "allowed_tools": [
+                "get_performance_report",
+                "get_account_risk_status",
+            ],
+            "writes_to": [],
+            "grounding_mode": "math_first",
+            "privacy_mode_default": True,
+            "max_steps": 3,
+            "model_profile": "8gb_q4",
+            "output_schema": "audit_report",
+            "network": False,
+            "allowed_hosts": [],
+            "ai_execution": False,
+            "description": clean_desc,
+        }
+        agent_spec = {
+            "schema_version": "1.0",
+            "id": clean_id,
+            "title": clean_name,
+            "purpose": clean_desc if len(clean_desc) >= 10 else f"Bounded read-only local review agent: {clean_name}.",
+            "compliance_notice": (
+                "Educational process review grounded strictly in deterministic local SQLite tool outputs. "
+                "Zero buy/sell recommendations, zero price predictions, and zero order execution."
+            ),
+            "system_prompt": (
+                "You are an objective, strictly read-only trading process reviewer. "
+                "Cite ONLY verified numbers from the supplied deterministic JSON tool outputs. "
+                "Never forecast price direction, never suggest trades, and never automate execution."
+            ),
+            "grounding_mode": "math_first",
+            "privacy_mode_default": True,
+            "recommended_model_profile": "8gb_q4",
+            "tools": [
+                {
+                    "tool": "get_performance_report",
+                    "as": "performance_report_json",
+                    "required": True,
+                    "args": {"days": 30},
+                    "description": "Verified 30-day expectancy, win rate, drawdown, and tilt metrics.",
+                },
+                {
+                    "tool": "get_account_risk_status",
+                    "as": "account_risk_json",
+                    "required": True,
+                    "args": {},
+                    "description": "Current universal Account Risk Rules headroom and recent cap breaches.",
+                },
+            ],
+            "modes": [
+                {
+                    "id": "process_audit_v1",
+                    "title": f"{clean_name} — Process Audit",
+                    "description": "Audit execution discipline and risk-rule headroom from local SQLite JSON.",
+                    "max_words": 250,
+                    "requires_filing": False,
+                    "user_template": (
+                        "Run a concise process audit using strictly the verified deterministic JSON below.\n"
+                        "1. Summarize verified expectancy R, win rate, and risk headroom.\n"
+                        "2. Flag the single largest process leak shown in the numbers.\n"
+                        "3. Output 3 measurable Yes/No checklist rules for the next session.\n\n"
+                        "Performance Report JSON:\n{{performance_report_json}}\n\n"
+                        "Account Risk Status JSON:\n{{account_risk_json}}"
+                    ),
+                }
+            ],
+            "output_contract": {
+                "type": "audit_report",
+                "must_cite_only_supplied_data": True,
+                "allow_trade_recommendations": False,
+                "allow_order_execution": False,
+                "required_sections": [
+                    "Verified Metrics Summary",
+                    "Primary Process Leak",
+                    "Next-Session Checklist",
+                ],
+            },
+        }
+        files["manifest.json"] = json.dumps(manifest, indent=2) + "\n"
+        files["agent.json"] = json.dumps(agent_spec, indent=2) + "\n"
+
     elif raw_socket == "ai_pack":
         resolved_mode = "declarative"
         manifest = {
@@ -749,8 +851,8 @@ class TradeLocalSdkMCPServer:
             "resources": [
                 {
                     "uri": "sdk://sockets",
-                    "name": "TradeLocal 5-Socket Architecture & Manifest Schema",
-                    "description": "Canonical 5-socket plugin architecture (indicator, panel, data, broker, ai_pack), legacy aliases, and manifest.schema.json.",
+                    "name": "TradeLocal 2-Layer Architecture, 5 Sockets & Manifest Schema",
+                    "description": "Probabilistic upstream Local Agents (agent) + downstream Deterministic Plugins (indicator, panel, data, broker), legacy aliases, and manifest.schema.json.",
                     "mimeType": "application/json",
                 },
                 {
@@ -772,9 +874,15 @@ class TradeLocalSdkMCPServer:
                     "mimeType": "application/json",
                 },
                 {
+                    "uri": "sdk://agent-schema",
+                    "name": "Declarative Local Agent Schema (agent.json) & 10 Read-Only Tools",
+                    "description": "JSON Schema Draft 2020-12 for math-first Tier A Local Agents (agent.schema.json), 10 read-only tradelocal-mcp tools, R-Only privacy defaults, and bounded max_steps.",
+                    "mimeType": "application/json",
+                },
+                {
                     "uri": "sdk://compliance-rules",
                     "name": "Obsidian Safety Model & AST Compliance Guardrails",
-                    "description": "Two-layer trust boundary, Restricted Mode, sandbox rules, network allowlist enforcement, and static/AST compliance checks.",
+                    "description": "Two-layer trust boundary, Restricted Mode, anti-AI-washing rules, sandbox rules, network allowlist enforcement, and static/AST compliance checks.",
                     "mimeType": "application/json",
                 },
             ]
@@ -830,14 +938,17 @@ class TradeLocalSdkMCPServer:
                         "reference": "plugins/local-gateway-reference",
                     },
                     {
-                        "socket": "ai_pack",
+                        "socket": "agent",
+                        "kind": "agent",
+                        "legacy_aliases": ["ai_pack", "ai_prompt_pack"],
                         "runtime": "declarative",
                         "runs_on": "desktop",
-                        "entrypoint": "prompt_spec (prompts.json)",
-                        "contract": "Pure JSON read-only SQLite review templates using {{ledger_summary_json}} and {{session_aggregates_json}}",
-                        "reference": "plugins/trader-review-prompts",
+                        "entrypoint": "agent_spec (agent.json) — or legacy prompt_spec (prompts.json)",
+                        "contract": "Math-first Tier A declarative Local Agent declaring allowlisted read-only tradelocal-mcp tools, sql_access='readonly_uri', privacy_mode_default=true, max_steps 1..6, and ai_execution=false.",
+                        "reference": "agents/rule-auditor, agents/pre-market-prep, agents/thesis-premortem",
                     },
                 ],
+                "architecture_thesis": "Probabilistic upstream (Local Agents), deterministic downstream (Plugins). Agents think. Plugins compute. You pull the trigger.",
                 "manifest_schema": self._load_schema_file("manifest.schema.json"),
             }
         elif uri == "sdk://ta-helpers":
@@ -894,6 +1005,38 @@ class TradeLocalSdkMCPServer:
                 "bar_table_columns": sorted(DECLARATIVE_PANEL_COLUMNS),
                 "schema": self._load_schema_file("panel.schema.json"),
                 "reference_plugin": "plugins/example-declarative-panel",
+            }
+        elif uri == "sdk://agent-schema":
+            payload = {
+                "uri": uri,
+                "architecture": "Probabilistic upstream (Local Agents) invoking strictly allowlisted read-only deterministic tools downstream.",
+                "manifest_fields": {
+                    "kind": "agent",
+                    "tier": "declarative",
+                    "runtime": "declarative",
+                    "runs_on": "desktop",
+                    "slots": ["agent"],
+                    "agent_spec": "agent.json",
+                    "sql_access": "readonly_uri",
+                    "grounding_mode": "math_first",
+                    "privacy_mode_default": True,
+                    "max_steps": 3,
+                    "writes_to": [],
+                    "network": False,
+                    "allowed_hosts": [],
+                    "ai_execution": False,
+                },
+                "runs_with_restricted_mode_on": True,
+                "allowed_readonly_tools": list(AGENT_READONLY_TOOLS),
+                "output_schemas": sorted(AGENT_OUTPUT_SCHEMAS),
+                "model_profiles": sorted(AGENT_MODEL_PROFILES),
+                "allowed_write_targets": sorted(AGENT_ALLOWED_WRITE_TARGETS),
+                "schema": self._load_schema_file("agent.schema.json"),
+                "reference_agents": [
+                    "agents/rule-auditor",
+                    "agents/pre-market-prep",
+                    "agents/thesis-premortem",
+                ],
             }
         elif uri == "sdk://compliance-rules":
             payload = {
@@ -983,8 +1126,8 @@ class TradeLocalSdkMCPServer:
                         "properties": {
                             "socket": {
                                 "type": "string",
-                                "enum": ["indicator", "panel", "declarative_panel", "data", "broker", "ai_pack"],
-                                "description": "Target TradeLocal plugin socket.",
+                                "enum": ["indicator", "panel", "declarative_panel", "data", "broker", "agent", "ai_pack"],
+                                "description": "Target TradeLocal socket ('agent' for Local Agents; indicator/panel/data/broker for Deterministic Plugins; legacy 'ai_pack' supported).",
                             },
                             "plugin_id": {
                                 "type": "string",
@@ -1074,11 +1217,11 @@ class TradeLocalSdkMCPServer:
             mode=mode,
         )
 
-    def tool_list_reference_plugins(self) -> dict[str, Any]:
-        plugins_root = self.sdk_root / "plugins"
+    def _scan_reference_dir(self, folder_name: str) -> list[dict[str, Any]]:
+        target_root = self.sdk_root / folder_name
         items: list[dict[str, Any]] = []
-        if plugins_root.is_dir():
-            for child in sorted(plugins_root.iterdir()):
+        if target_root.is_dir():
+            for child in sorted(target_root.iterdir()):
                 if not child.is_dir() or child.name.startswith("."):
                     continue
                 mpath = child / "manifest.json"
@@ -1097,23 +1240,32 @@ class TradeLocalSdkMCPServer:
                     {
                         "id": str(manifest.get("id") or child.name),
                         "name": str(manifest.get("name") or child.name),
+                        "kind": str(manifest.get("kind") or ("agent" if folder_name == "agents" else "plugin")),
                         "version": str(manifest.get("version") or "1.0.0"),
                         "license": str(manifest.get("license") or "MIT"),
                         "tier": str(manifest.get("tier") or "declarative"),
                         "runtime": str(manifest.get("runtime") or ("declarative" if manifest.get("tier") == "declarative" else "python")),
                         "runs_on": str(manifest.get("runs_on") or "desktop"),
                         "slots": list(manifest.get("slots") or []),
+                        "allowed_tools": list(manifest.get("allowed_tools") or []),
                         "network": bool(manifest.get("network", False)),
                         "allowed_hosts": list(manifest.get("allowed_hosts") or []),
                         "description": str(manifest.get("description") or ""),
-                        "relative_path": f"plugins/{child.name}",
+                        "relative_path": f"{folder_name}/{child.name}",
                         "files": files,
                     }
                 )
+        return items
+
+    def tool_list_reference_plugins(self) -> dict[str, Any]:
+        plugins = self._scan_reference_dir("plugins")
+        agents = self._scan_reference_dir("agents")
         return {
             "ok": True,
-            "count": len(items),
-            "plugins": items,
+            "count": len(plugins),
+            "plugins": plugins,
+            "agent_count": len(agents),
+            "agents": agents,
         }
 
     def _call_tool(self, name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
@@ -1180,6 +1332,14 @@ class TradeLocalSdkMCPServer:
                         {"name": "allowed_host", "description": "Optional exact HTTPS hostname if network=true.", "required": False},
                     ],
                 },
+                {
+                    "name": "create-local-agent",
+                    "description": "One-shot guide for building a bounded Tier A declarative Local Agent (agent.json) invoking strictly allowlisted read-only tradelocal-mcp tools.",
+                    "arguments": [
+                        {"name": "plugin_id", "description": "Kebab-case agent id (e.g. 'weekly-review-agent').", "required": False},
+                        {"name": "goal", "description": "Analytical audit, prep, or pre-mortem focus.", "required": False},
+                    ],
+                },
             ]
         }
 
@@ -1244,6 +1404,24 @@ class TradeLocalSdkMCPServer:
             )
             return {
                 "description": "OpenBB-V5 style TET data provider authoring workflow.",
+                "messages": [{"role": "user", "content": {"type": "text", "text": text}}],
+            }
+
+        if name == "create-local-agent":
+            pid = str(args.get("plugin_id") or "custom-local-agent").strip()
+            goal = str(args.get("goal") or "Build a math-first read-only Local Agent grounded in local SQLite metrics").strip()
+            text = (
+                f"Create a Tier A declarative TradeLocal.ai Local Agent (`kind: 'agent'`, `slots: ['agent']`) with id `{pid}`.\n"
+                f"Goal: {goal}\n\n"
+                "Workflow:\n"
+                "1. Read resources `sdk://agent-schema`, `sdk://sockets`, and `sdk://compliance-rules`.\n"
+                f"2. Call `scaffold_plugin` with `socket='agent'`, `plugin_id='{pid}'` to inspect the exact starter layout.\n"
+                "3. Bind ONLY read-only deterministic tools from the 10 allowlisted `tradelocal-mcp` tools (`allowed_tools` in manifest.json MUST match every tool in agent.json).\n"
+                "4. Keep `grounding_mode: 'math_first'`, `sql_access: 'readonly_uri'`, `privacy_mode_default: true` (R-Only), `max_steps` between 1 and 6, `writes_to: []`, `network: false`, and `ai_execution: false`.\n"
+                "5. Verify with `test_plugin` until `passed: true` and the math-first + R-Only privacy dry-run passes."
+            )
+            return {
+                "description": "Math-first Tier A declarative Local Agent authoring workflow.",
                 "messages": [{"role": "user", "content": {"type": "text", "text": text}}],
             }
 

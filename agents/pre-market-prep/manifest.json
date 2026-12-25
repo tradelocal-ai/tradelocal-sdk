@@ -1,0 +1,32 @@
+{
+  "id": "pre-market-prep",
+  "name": "Pre-Market Prep",
+  "version": "1.0.0",
+  "min_app_version": "1.1.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "kind": "agent",
+  "tier": "declarative",
+  "runtime": "declarative",
+  "runs_on": "desktop",
+  "slots": ["agent"],
+  "agent_spec": "agent.json",
+  "permissions": ["read:ledger_readonly", "read:chart_bars"],
+  "sql_access": "readonly_uri",
+  "allowed_tools": [
+    "get_account_risk_status",
+    "get_performance_report",
+    "get_market_bars",
+    "get_catalyst_events"
+  ],
+  "writes_to": [],
+  "grounding_mode": "math_first",
+  "privacy_mode_default": true,
+  "max_steps": 3,
+  "model_profile": "8gb_q4",
+  "output_schema": "checklist",
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "100% offline pre-session guardrail Local Agent producing a <160-word checklist from Account Risk Rules headroom, recent session leaks, cached bars, and optional local catalyst pins."
+}

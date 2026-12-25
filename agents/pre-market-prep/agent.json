@@ -1,0 +1,63 @@
+{
+  "schema_version": "1.0",
+  "id": "pre-market-prep",
+  "title": "Pre-Market Prep",
+  "purpose": "Build a pin-ready <160-word pre-session discipline and risk-guardrail card strictly from local Account Risk Rules, recent ledger stats, cached chart range, and local catalyst events.",
+  "compliance_notice": "Educational pre-session discipline checklist grounded strictly in local SQLite data. Never forecast price direction, issue directional calls, or trigger live orders.",
+  "system_prompt": "You are an objective pre-session process coach preparing a concise guardrail card strictly from verified local SQLite JSON. Cite ONLY metrics and events present in the supplied JSON. Never predict market direction, never recommend buys or sells, and keep the entire card sharp enough to pin beside a chart.",
+  "grounding_mode": "math_first",
+  "privacy_mode_default": true,
+  "recommended_model_profile": "8gb_q4",
+  "tools": [
+    {
+      "tool": "get_account_risk_status",
+      "as": "account_risk_json",
+      "required": true,
+      "args": {},
+      "description": "Current drawdown headroom, daily loss cap, and max trades per session."
+    },
+    {
+      "tool": "get_performance_report",
+      "as": "performance_report_json",
+      "required": true,
+      "args": { "days": 14 },
+      "description": "Recent 14-day expectancy R, win rate, and session-bucket performance."
+    },
+    {
+      "tool": "get_market_bars",
+      "as": "market_bars_json",
+      "required": false,
+      "args": { "timeframe": "1H", "limit": 48 },
+      "description": "Cached local OHLCV session range context for the active chart symbol."
+    },
+    {
+      "tool": "get_catalyst_events",
+      "as": "catalyst_events_json",
+      "required": false,
+      "args": { "days_ahead": 2 },
+      "description": "Cached local macro calendar or SEC filing pins (enriched when opt-in data plugins run)."
+    }
+  ],
+  "modes": [
+    {
+      "id": "daily_guardrail_card",
+      "title": "Pre-Market Guardrail Card (<160 Words)",
+      "description": "Generate a strict 4-point pre-session discipline card for the active symbol and account.",
+      "max_words": 160,
+      "requires_filing": false,
+      "user_template": "Build a concise 4-point Pre-Market Guardrail Card for {{symbol}} ({{timeframe}}) using ONLY the verified local JSON below.\n1. State my current drawdown headroom, daily loss cap R, and recent win rate / expectancy R.\n2. Call out the single biggest historical leak in my recent session buckets.\n3. Note any scheduled local catalyst events or recent session range boundaries (no directional calls).\n4. Write 3 strict Yes/No rules I must honor today (max trades, hard stop-out trigger, session cutoff). Keep the entire card under 160 words.\n\nAccount Risk Rules (JSON):\n{{account_risk_json}}\n\nRecent Performance (JSON):\n{{performance_report_json}}\n\nLocal Market Range (JSON):\n{{market_bars_json}}\n\nLocal Catalyst Pins (JSON):\n{{catalyst_events_json}}"
+    }
+  ],
+  "output_contract": {
+    "type": "checklist",
+    "must_cite_only_supplied_data": true,
+    "allow_trade_recommendations": false,
+    "allow_order_execution": false,
+    "required_sections": [
+      "Risk Headroom",
+      "Watch-Out Leak",
+      "Catalysts & Range",
+      "Three Yes/No Rules"
+    ]
+  }
+}

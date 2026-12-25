@@ -1,0 +1,228 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tradelocal.ai/schemas/local-agent.v1.schema.json",
+  "title": "TradeLocal Local Agent Schema v1",
+  "description": "Pure-JSON Tier A declarative Local Agent specification for TradeLocal.ai. Agents think using strictly allowlisted read-only deterministic tools and ?mode=ro SQLite summaries; zero live order execution or silent database writes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "title",
+    "purpose",
+    "compliance_notice",
+    "system_prompt",
+    "tools",
+    "modes",
+    "output_contract"
+  ],
+  "$defs": {
+    "readOnlyToolName": {
+      "type": "string",
+      "description": "Allowlisted deterministic read-only tool matching tradelocal-mcp.",
+      "enum": [
+        "query_trading_db",
+        "get_performance_report",
+        "run_monte_carlo_stress_test",
+        "get_trade_context",
+        "search_journal_notes",
+        "get_market_bars",
+        "get_catalyst_events",
+        "get_account_risk_status",
+        "audit_strategy_lookahead",
+        "validate_plugin_manifest"
+      ]
+    },
+    "modelProfile": {
+      "type": "string",
+      "enum": [
+        "8gb_q4",
+        "16gb_q4",
+        "32gb_q4",
+        "any_local",
+        "optional_burst"
+      ]
+    },
+    "outputSchemaType": {
+      "type": "string",
+      "enum": [
+        "audit_report",
+        "checklist",
+        "pre_mortem",
+        "json_tags"
+      ]
+    },
+    "toolBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool",
+        "as"
+      ],
+      "properties": {
+        "tool": {
+          "$ref": "#/$defs/readOnlyToolName"
+        },
+        "as": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{1,48}$",
+          "description": "Placeholder token name hydrated into user_template as {{<as>}}."
+        },
+        "required": {
+          "type": "boolean",
+          "default": true
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": true,
+          "default": {}
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 200
+        }
+      }
+    },
+    "agentMode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "description",
+        "user_template"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{1,62}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "user_template": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 8000
+        },
+        "max_words": {
+          "type": "integer",
+          "minimum": 40,
+          "maximum": 1200
+        },
+        "requires_filing": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "outputContract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "must_cite_only_supplied_data",
+        "allow_trade_recommendations",
+        "allow_order_execution",
+        "required_sections"
+      ],
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/outputSchemaType"
+        },
+        "must_cite_only_supplied_data": {
+          "const": true
+        },
+        "allow_trade_recommendations": {
+          "const": false
+        },
+        "allow_order_execution": {
+          "const": false
+        },
+        "required_sections": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        },
+        "primary_source_verification_notice": {
+          "type": "string",
+          "maxLength": 300
+        }
+      }
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "purpose": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 400
+    },
+    "compliance_notice": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 500
+    },
+    "system_prompt": {
+      "type": "string",
+      "minLength": 40,
+      "maxLength": 4000
+    },
+    "grounding_mode": {
+      "type": "string",
+      "const": "math_first",
+      "default": "math_first"
+    },
+    "privacy_mode_default": {
+      "type": "boolean",
+      "default": true
+    },
+    "recommended_model_profile": {
+      "$ref": "#/$defs/modelProfile",
+      "default": "8gb_q4"
+    },
+    "tools": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "items": {
+        "$ref": "#/$defs/toolBinding"
+      }
+    },
+    "modes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 6,
+      "items": {
+        "$ref": "#/$defs/agentMode"
+      }
+    },
+    "output_contract": {
+      "$ref": "#/$defs/outputContract"
+    }
+  }
+}

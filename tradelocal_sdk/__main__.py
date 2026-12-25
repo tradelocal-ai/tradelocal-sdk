@@ -10,10 +10,10 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in {"-h", "--help"}:
         print(
-            "TradeLocal Plugin SDK CLI\n"
+            "TradeLocal SDK CLI (Deterministic Plugins & Local Agents)\n"
             "Usage:\n"
-            "  python3 -m tradelocal_sdk test <plugin_dir> [--all] [--json]\n"
-            "  python3 -m tradelocal_sdk validate <plugin_dir> [--all] [--json]\n"
+            "  python3 -m tradelocal_sdk test <plugin_or_agent_dir> [--all] [--json]\n"
+            "  python3 -m tradelocal_sdk validate <plugin_or_agent_dir> [--all] [--json]\n"
             "  python3 -m tradelocal_sdk mcp\n"
             "  python3 -m tradelocal_sdk mcp-config [--json]"
         )
