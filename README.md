@@ -44,6 +44,7 @@ python3 -m tradelocal_sdk validate ./plugins/session-levels-lite --json
 | `schemas/adapter.schema.json` | JSON Schema Draft 2020-12 for Tier A declarative broker CSV `adapter.json` |
 | `tradelocal_sdk/validator.py` | Standalone pure-stdlib schema + AST security validator (`--json`) |
 | `tradelocal_sdk/tester.py` | End-to-end plugin self-test runner executing JS & Python plugins against fixture bars (`--json`) |
+| `tradelocal_sdk/ta.mjs` | Zero-dependency MIT technical analysis helpers (`ctx.ta`: `sma`, `ema`, `rma`, `rsi`, `atr`, `macd`, `bollinger`, `vwap`, `supertrend`, `stdev`, `highest`, `lowest`, `crossover`, `crossunder`, `prev`) |
 | `plugins/` | Official starter plugins (`ema-ribbon-study`, `session-levels-lite`, `trader-review-prompts`, `tradelocal-news-calendar`, `tradelocal-edgar-events`, `local-gateway-reference`, 6 built-in broker CSV adapters, and `example-chart-study`) |
 | `tests/test_sdk.py` | Automated validation, execution, and boundary tests |
 

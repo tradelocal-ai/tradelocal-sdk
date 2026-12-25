@@ -128,15 +128,21 @@ def _test_js_module(plugin_dir: Path, manifest: dict[str, Any], bars: list[dict[
         checks.append({"check": "js_runtime", "passed": False, "detail": "Node.js binary not found on PATH."})
         return checks
 
+    ta_module_path = (Path(__file__).resolve().parent / "ta.mjs").resolve()
+
     if entry_ind:
         ind_path = (plugin_dir / str(entry_ind)).resolve()
         runner = (
             "import { pathToFileURL } from 'node:url';\n"
+            "const taMod = await import(pathToFileURL(process.argv[3]).href);\n"
+            "const ta = Object.freeze(taMod.createTaToolkit());\n"
+            "Object.defineProperty(globalThis, 'ta', { value: ta, writable: false, configurable: false });\n"
             "const mod = await import(pathToFileURL(process.argv[1]).href);\n"
             "const bars = JSON.parse(process.argv[2]);\n"
             "const fn = typeof mod.compute === 'function' ? mod.compute : mod.default?.compute;\n"
             "if (typeof fn !== 'function') throw new Error('Missing exported compute(bars, params, ctx) function');\n"
-            "const out = await fn(bars, mod.meta?.params || {}, { host: 'test', symbol: 'BTC-USD', timeframe: '1H', getSetting: () => null, setSetting: () => {} });\n"
+            "const ctx = Object.freeze({ host: 'test', symbol: 'BTC-USD', timeframe: '1H', sandboxed: true, ta, getSymbol: () => 'BTC-USD', getTimeframe: () => '1H', getSetting: () => null, setSetting: () => {} });\n"
+            "const out = await fn(bars, mod.meta?.params || {}, ctx);\n"
             "if (!out || typeof out !== 'object') throw new Error('compute() must return an object');\n"
             "const seriesCount = Array.isArray(out.series) ? out.series.length : 0;\n"
             "for (const s of (out.series || [])) {\n"
@@ -153,7 +159,7 @@ def _test_js_module(plugin_dir: Path, manifest: dict[str, Any], bars: list[dict[
             "console.log(JSON.stringify({ ok: true, series: seriesCount, lines: linesCount, zones: zonesCount, markers: markersCount }));\n"
         )
         proc = subprocess.run(
-            [node_bin, "--input-type=module", "-e", runner, str(ind_path), json.dumps(bars)],
+            [node_bin, "--input-type=module", "-e", runner, str(ind_path), json.dumps(bars), str(ta_module_path)],
             capture_output=True,
             text=True,
             timeout=15,
@@ -167,18 +173,21 @@ def _test_js_module(plugin_dir: Path, manifest: dict[str, Any], bars: list[dict[
         ui_path = (plugin_dir / str(entry_ui)).resolve()
         runner = (
             "import { pathToFileURL } from 'node:url';\n"
+            "const taMod = await import(pathToFileURL(process.argv[3]).href);\n"
+            "const ta = Object.freeze(taMod.createTaToolkit());\n"
+            "Object.defineProperty(globalThis, 'ta', { value: ta, writable: false, configurable: false });\n"
             "const mod = await import(pathToFileURL(process.argv[1]).href);\n"
             "const bars = JSON.parse(process.argv[2]);\n"
             "const fn = typeof mod.mount === 'function' ? mod.mount : typeof mod.render === 'function' ? mod.render : null;\n"
             "if (typeof fn !== 'function') throw new Error('Panel must export mount(container, ctx) or render(container, ctx)');\n"
             "const container = { innerHTML: '', textContent: '', querySelector: () => null, querySelectorAll: () => [] };\n"
-            "const ctx = { host: 'test', esc: (s) => String(s ?? ''), getSymbol: () => 'BTC-USD', getTimeframe: () => '1H', getBars: () => bars, showToast: () => {} };\n"
+            "const ctx = Object.freeze({ host: 'test', sandboxed: true, ta, esc: (s) => String(s ?? ''), getSymbol: () => 'BTC-USD', getTimeframe: () => '1H', getBars: () => bars, getSetting: () => null, setSetting: () => {}, showToast: () => {} });\n"
             "await fn(container, ctx);\n"
             "if (!container.innerHTML && !container.textContent) throw new Error('Panel mount() rendered empty output');\n"
             "console.log(JSON.stringify({ ok: true, htmlBytes: String(container.innerHTML || container.textContent).length }));\n"
         )
         proc = subprocess.run(
-            [node_bin, "--input-type=module", "-e", runner, str(ui_path), json.dumps(bars)],
+            [node_bin, "--input-type=module", "-e", runner, str(ui_path), json.dumps(bars), str(ta_module_path)],
             capture_output=True,
             text=True,
             timeout=15,
