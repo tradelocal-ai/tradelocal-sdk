@@ -1,0 +1,67 @@
+{
+  "schemaVersion": "1.0",
+  "packId": "obsidian-london-orb-pack",
+  "name": "Obsidian London ORB Pack",
+  "description": "Pure-JSON black-obsidian chart appearance, 5m Opening Range Breakout layout, and disciplined 2R process playbook.",
+  "author": "TradeLocal.ai",
+  "affiliate": {
+    "code": "OBSIDIAN30",
+    "commissionPct": 30,
+    "shareUrlHint": "https://tradelocal.ai/chart/?pack=obsidian-london-orb-pack&via=OBSIDIAN30"
+  },
+  "theme": {
+    "appTheme": "black-obsidian",
+    "chartAppearance": {
+      "template_id": "obsidian-gold",
+      "overrides": {
+        "background": "#050507",
+        "candleUp": "#6AB070",
+        "candleDown": "#CE6D51",
+        "candleUpWick": "#6AB070",
+        "candleDownWick": "#CE6D51",
+        "grid": "rgba(255, 255, 255, 0.06)",
+        "crosshair": "#E5C983",
+        "text": "#E4E4E7",
+        "textSecondary": "#A1A1AA",
+        "gridVisible": true,
+        "lastPriceLineVisible": true,
+        "lastPriceLabelVisible": true
+      }
+    }
+  },
+  "layout": {
+    "timeframe": "5m",
+    "chartType": "candles",
+    "indicators": [
+      "session-levels-lite",
+      "ema-ribbon-study"
+    ],
+    "rightDockTab": "objects",
+    "showVolume": true,
+    "logScale": false
+  },
+  "playbook": {
+    "name": "London Opening Range Break",
+    "description": "Structured 5m/15m opening range continuation and retest checklist with hard 1R risk definition.",
+    "rules": [
+      "Mark the 5m and 15m opening range high and low before taking any position.",
+      "Require a closed bar outside the opening range or clean retest hold before entry.",
+      "Define invalidation stop outside the opposite range boundary or midpoint.",
+      "Target minimum 2.0R structure and halt session after 2 consecutive losses."
+    ],
+    "target_rr": 2.0,
+    "max_risk_pct": 1.0
+  },
+  "presets": {
+    "scannerPresetId": "momentum-regime-scanner",
+    "alertTemplate": {
+      "ruleType": "atr_breakout",
+      "timeframe": "15m",
+      "cooldownSeconds": 300,
+      "maxTriggersPerHour": 6,
+      "channels": [
+        "desktop"
+      ]
+    }
+  }
+}

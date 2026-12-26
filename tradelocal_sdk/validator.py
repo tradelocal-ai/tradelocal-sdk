@@ -37,11 +37,39 @@ CANONICAL_PLUGIN_SOCKETS: tuple[str, ...] = (
     "panel",
     "data",
     "broker",
+    "alert",
+    "strategy",
+    "scanner",
+    "grader",
+    "chart_tool",
+    "pack",
     "agent",
 )
 
+SLOT_ALIASES: dict[str, str] = {
+    "chart_study": "indicator",
+    "workspace_panel": "panel",
+    "data_provider": "data",
+    "event_source": "data",
+    "broker_connector": "broker",
+    "broker_csv_adapter": "broker",
+    "ai_pack": "agent",
+    "ai_prompt_pack": "agent",
+    "trigger": "alert",
+    "screener_rule": "scanner",
+    "journal_rule": "grader",
+}
+
 AGENT_SLOTS: frozenset[str] = frozenset({"agent", "ai_pack", "ai_prompt_pack"})
-ALLOWED_MANIFEST_SLOTS: frozenset[str] = frozenset(PLUGIN_HOOK_SLOTS) | frozenset(CANONICAL_PLUGIN_SOCKETS)
+ALLOWED_MANIFEST_SLOTS: frozenset[str] = (
+    frozenset(PLUGIN_HOOK_SLOTS) | frozenset(CANONICAL_PLUGIN_SOCKETS) | frozenset(SLOT_ALIASES.keys())
+)
+FORBIDDEN_DECLARATIVE_SUFFIXES: frozenset[str] = frozenset({".py", ".js", ".mjs", ".ts", ".html"})
+
+
+def normalize_socket_slot(slot: str) -> str:
+    s = str(slot or "").strip().lower()
+    return SLOT_ALIASES.get(s, s)
 PLUGIN_KINDS: frozenset[str] = frozenset({"plugin", "agent"})
 PLUGIN_TIERS: frozenset[str] = frozenset({"declarative", "code"})
 PLUGIN_RUNTIMES: frozenset[str] = frozenset({"declarative", "js", "python"})
@@ -104,7 +132,7 @@ DECLARATIVE_PANEL_METRICS: frozenset[str] = frozenset(
     }
 )
 DECLARATIVE_PANEL_WIDGET_TYPES: frozenset[str] = frozenset(
-    {"kpi_row", "metric_list", "bar_table", "badge_strip", "callout"}
+    {"kpi_row", "metric_list", "bar_table", "badge_strip", "callout", "checklist", "calculator"}
 )
 DECLARATIVE_PANEL_OPS: frozenset[str] = frozenset({"gt", "lt", "gte", "lte", "eq", "ne"})
 DECLARATIVE_PANEL_FORMATS: frozenset[str] = frozenset(
@@ -114,6 +142,60 @@ DECLARATIVE_PANEL_TONES: frozenset[str] = frozenset({"auto", "pos", "neg", "warn
 DECLARATIVE_PANEL_BADGE_TONES: frozenset[str] = frozenset({"pos", "neg", "warn", "neutral"})
 DECLARATIVE_PANEL_COLUMNS: frozenset[str] = frozenset({"time", "open", "high", "low", "close", "volume"})
 _PANEL_UNSAFE_HTML_RE = re.compile(r"<\s*script\b|javascript\s*:", re.IGNORECASE)
+
+ALERT_RULE_TYPES: frozenset[str] = frozenset(
+    {"price_cross", "indicator_cross", "rsi_threshold", "atr_breakout", "volume_spike", "custom_formula"}
+)
+ALERT_TIMEFRAMES: frozenset[str] = frozenset({"1m", "5m", "15m", "1H", "4H", "1D"})
+ALERT_CHANNELS: frozenset[str] = frozenset({"desktop", "discord", "telegram", "slack", "ntfy"})
+ALERT_DIRECTIONS: frozenset[str] = frozenset({"above", "below", "cross_over", "cross_under"})
+
+STRATEGY_SIZING_MODES: frozenset[str] = frozenset({"risk_r", "percent_equity", "fixed_qty"})
+STRATEGY_PARAM_TYPES: frozenset[str] = frozenset({"integer", "number", "boolean", "string"})
+
+SCANNER_TIMEFRAMES: frozenset[str] = frozenset({"1D", "4H", "1H", "15m"})
+SCANNER_FIELDS: frozenset[str] = frozenset(
+    {"close", "volume", "dollar_volume", "change_pct", "rsi_14", "ema_20", "ema_50", "sma_200", "atr_pct", "range_pos_20"}
+)
+SCANNER_RANK_FIELDS: frozenset[str] = SCANNER_FIELDS | frozenset({"score"})
+
+GRADER_TAX_LOT_METHODS: frozenset[str] = frozenset({"FIFO", "LIFO", "HIFO"})
+GRADER_SESSION_BUCKETS: frozenset[str] = frozenset({"ny_open", "london", "asia", "after_hours", "custom"})
+GRADER_GRADE_TIERS: tuple[str, ...] = ("A+", "A", "B", "C")
+
+CHART_TOOL_GEOMETRY_TYPES: frozenset[str] = frozenset(
+    {"risk_box", "anchored_curve", "profile_histogram", "channel_zones", "custom_primitives"}
+)
+
+PACK_APP_THEMES: frozenset[str] = frozenset({"black-obsidian", "tradelocal-dark", "tradelocal-light"})
+PACK_CHART_TIMEFRAMES: frozenset[str] = frozenset({"1m", "5m", "15m", "1H", "4H", "1D", "1W"})
+PACK_CHART_TYPES: frozenset[str] = frozenset({"candles", "hollow", "bars", "line", "area"})
+PACK_CHART_COLOR_KEYS: frozenset[str] = frozenset(
+    {
+        "background",
+        "candleUp",
+        "candleDown",
+        "candleUpWick",
+        "candleDownWick",
+        "lineColor",
+        "areaTopColor",
+        "areaBottomColor",
+        "volumeUp",
+        "volumeDown",
+        "grid",
+        "crosshair",
+        "axisLabel",
+        "axisLine",
+        "axisLabelBackground",
+        "text",
+        "textSecondary",
+    }
+)
+PACK_CHART_BOOL_KEYS: frozenset[str] = frozenset({"gridVisible", "lastPriceLineVisible", "lastPriceLabelVisible"})
+PACK_SAFE_COLOR_RE = re.compile(
+    r"^(?:#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\))$"
+)
+PACK_AFFILIATE_CODE_RE = re.compile(r"^[a-zA-Z0-9_-]{2,32}$")
 
 OBFUSCATION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("obfuscation_dyn_exec", re.compile(_join(r"\b(?:ev", r"al|ex", r"ec|comp", r"ile)\s*\("))),
@@ -126,6 +208,10 @@ AUTOMATED_EXECUTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("walled_order_placement_camel", re.compile(_join(r"\b(?:place|submit|send|create|modify|cancel)", r"Order\b"))),
     ("walled_order_liquidation", re.compile(_join(r"\b(?:liquidate", r"_(?:position|account)|flatten_all)\b"), re.IGNORECASE)),
     ("live_broker_coming_soon", re.compile(_join(r"coming_", r"soon.*broker|broker_catalog"), re.IGNORECASE)),
+)
+
+CLEANROOM_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("cleanroom_local_user_path", re.compile(r"(?:/Users/[A-Za-z0-9._-]+/|C:\\\\Users\\\\[A-Za-z0-9._-]+\\\\)")),
 )
 
 _RAW_NET_CALLS: frozenset[str] = frozenset(
@@ -234,14 +320,42 @@ def validate_manifest(manifest: dict[str, Any], *, plugin_dir: Path | None = Non
     entry_py = manifest.get("entrypoint_py")
     entry_ui = manifest.get("entrypoint_ui")
     entry_ind = manifest.get("entrypoint_indicator")
-    if tier == "declarative" and (entry_py or entry_ui or entry_ind):
-        raise ValueError("Tier A declarative plugins may not define 'entrypoint_py', 'entrypoint_ui', or 'entrypoint_indicator'.")
-    if tier == "declarative" and ("panel" in norm_slots or "workspace_panel" in norm_slots) and not manifest.get("panel_spec"):
+    entry_ct = manifest.get("entrypoint_chart_tool")
+    canonical_slots = [normalize_socket_slot(s) for s in norm_slots]
+    is_pack = "pack" in canonical_slots
+
+    if is_pack:
+        if tier != "declarative":
+            raise ValueError("Pack plugins must declare 'tier': 'declarative'.")
+        raw_rt = str(manifest.get("runtime") or "").strip().lower()
+        if raw_rt != "declarative":
+            raise ValueError("Pack plugins must declare 'runtime': 'declarative'.")
+        if network_flag:
+            raise ValueError("Pack plugins must declare 'network': false.")
+        if entry_py or entry_ui or entry_ind or entry_ct:
+            raise ValueError("Pack plugins may not define any executable entrypoint_* fields.")
+        if not manifest.get("pack_spec"):
+            raise ValueError("Pack plugins must declare 'pack_spec' (e.g. 'pack.json').")
+
+    if tier == "declarative" and (entry_py or entry_ui or entry_ind or entry_ct):
+        raise ValueError(
+            "Tier A declarative plugins may not define 'entrypoint_py', 'entrypoint_ui', "
+            "'entrypoint_indicator', or 'entrypoint_chart_tool'."
+        )
+    if tier == "declarative" and ("panel" in canonical_slots) and not manifest.get("panel_spec"):
         raise ValueError("Declarative panel plugins must declare 'panel_spec' (e.g. 'panel.json').")
     if tier == "declarative" and has_canonical_agent and not manifest.get("agent_spec"):
         raise ValueError("Declarative agent manifests must declare 'agent_spec' (e.g. 'agent.json').")
-    if tier == "code" and not entry_py and not entry_ui and not entry_ind:
-        raise ValueError("Tier B code plugins must define 'entrypoint_py', 'entrypoint_ui', and/or 'entrypoint_indicator'.")
+    if tier == "code" and not entry_py and not entry_ui and not entry_ind and not entry_ct:
+        raise ValueError(
+            "Tier B code plugins must define 'entrypoint_py', 'entrypoint_ui', "
+            "'entrypoint_indicator', and/or 'entrypoint_chart_tool'."
+        )
+    if "chart_tool" in canonical_slots and tier == "code":
+        if not entry_ct:
+            raise ValueError("Code chart_tool plugins must declare 'entrypoint_chart_tool' (e.g. 'chart_tool.js').")
+        if str(entry_ct).strip().lower().endswith(".mjs"):
+            raise ValueError("'entrypoint_chart_tool' must use a '.js' extension (not '.mjs').")
 
     allowed_tools: list[str] = []
     max_steps: int | None = None
@@ -320,6 +434,7 @@ def validate_manifest(manifest: dict[str, Any], *, plugin_dir: Path | None = Non
             "entrypoint_py",
             "entrypoint_ui",
             "entrypoint_indicator",
+            "entrypoint_chart_tool",
             "adapter_spec",
             "prompt_spec",
             "panel_spec",
@@ -328,6 +443,12 @@ def validate_manifest(manifest: dict[str, Any], *, plugin_dir: Path | None = Non
             "study_spec",
             "screener_spec",
             "connector_spec",
+            "alert_spec",
+            "strategy_spec",
+            "scanner_spec",
+            "grader_spec",
+            "chart_tool_spec",
+            "pack_spec",
         ):
             rel_val = manifest.get(key)
             if not rel_val:
@@ -340,15 +461,20 @@ def validate_manifest(manifest: dict[str, Any], *, plugin_dir: Path | None = Non
             if not target.exists():
                 raise ValueError(f"Manifest references missing file: {rel_val!r}")
 
+    runtime_norm = str(manifest.get("runtime") or ("declarative" if tier == "declarative" else "")).strip().lower()
+    restricted_mode_safe = bool(tier == "declarative" and runtime_norm == "declarative" and not network_flag)
+
     summary: dict[str, Any] = {
         "id": pid,
         "version": version,
         "kind": kind,
         "tier": tier,
         "slots": norm_slots,
+        "canonical_slots": canonical_slots,
         "network": network_flag,
         "allowed_hosts": allowed_hosts,
         "ai_execution": False,
+        "restricted_mode_safe": restricted_mode_safe,
     }
     if is_strict_agent:
         summary["allowed_tools"] = allowed_tools
@@ -513,6 +639,60 @@ def validate_panel_spec(spec: Any, *, rel_path: str = "panel.json") -> list[Vali
             tone = w.get("tone", "neutral")
             if str(tone) not in DECLARATIVE_PANEL_BADGE_TONES:
                 findings.append(ValidationFinding("panel_spec", "invalid_callout_tone", rel_path, 1, f"{prefix}: invalid tone {tone!r}."))
+
+        elif wtype == "checklist":
+            items = w.get("items")
+            if not isinstance(items, list) or not items or len(items) > 16:
+                findings.append(ValidationFinding("panel_spec", "invalid_checklist_items", rel_path, 1, f"{prefix}: 'checklist' must have 1..16 items."))
+                continue
+            for j, item in enumerate(items):
+                if not isinstance(item, dict):
+                    findings.append(ValidationFinding("panel_spec", "invalid_checklist_item", rel_path, 1, f"{prefix}.items[{j}] must be an object."))
+                    continue
+                lbl = item.get("label")
+                if not isinstance(lbl, str) or not lbl.strip():
+                    findings.append(ValidationFinding("panel_spec", "missing_checklist_label", rel_path, 1, f"{prefix}.items[{j}] missing 'label'."))
+                else:
+                    _check_safe_text(lbl, f"{prefix}.items[{j}].label")
+                if "id" in item and item["id"] is not None:
+                    if not isinstance(item["id"], str) or not item["id"].strip() or len(item["id"]) > 48:
+                        findings.append(ValidationFinding("panel_spec", "invalid_checklist_id", rel_path, 1, f"{prefix}.items[{j}] has invalid 'id'."))
+                    else:
+                        _check_safe_text(item["id"], f"{prefix}.items[{j}].id")
+                if "metric" in item and item["metric"] is not None:
+                    m = str(item["metric"]).strip()
+                    if m not in DECLARATIVE_PANEL_METRICS:
+                        findings.append(ValidationFinding("panel_spec", "unknown_metric_token", rel_path, 1, f"{prefix}.items[{j}]: unsupported metric {m!r}."))
+                    op = str(item.get("op") or "").strip()
+                    if op not in DECLARATIVE_PANEL_OPS:
+                        findings.append(ValidationFinding("panel_spec", "invalid_checklist_op", rel_path, 1, f"{prefix}.items[{j}]: metric-linked checklist item requires valid 'op'."))
+                    if not isinstance(item.get("value"), (int, float, bool)):
+                        findings.append(ValidationFinding("panel_spec", "invalid_checklist_value", rel_path, 1, f"{prefix}.items[{j}]: metric-linked checklist item requires numeric/boolean 'value'."))
+                if "default_checked" in item and not isinstance(item["default_checked"], bool):
+                    findings.append(ValidationFinding("panel_spec", "invalid_checklist_default", rel_path, 1, f"{prefix}.items[{j}]: 'default_checked' must be boolean."))
+
+        elif wtype == "calculator":
+            for num_key, min_val, allow_zero in (
+                ("account_size", 0.0, False),
+                ("risk_pct", 0.0, False),
+                ("entry", 0.0, True),
+                ("stop", 0.0, True),
+                ("multiplier", 0.0, False),
+            ):
+                if num_key in w and w[num_key] is not None:
+                    v = w[num_key]
+                    if isinstance(v, bool) or not isinstance(v, (int, float)):
+                        findings.append(ValidationFinding("panel_spec", "invalid_calculator_number", rel_path, 1, f"{prefix}.{num_key} must be a number."))
+                    elif (v < min_val) or (not allow_zero and v <= min_val):
+                        findings.append(ValidationFinding("panel_spec", "invalid_calculator_range", rel_path, 1, f"{prefix}.{num_key} out of valid range."))
+            if "risk_pct" in w and isinstance(w["risk_pct"], (int, float)) and not isinstance(w["risk_pct"], bool) and w["risk_pct"] > 100:
+                findings.append(ValidationFinding("panel_spec", "invalid_calculator_range", rel_path, 1, f"{prefix}.risk_pct must be <= 100."))
+            if "unit_label" in w and w["unit_label"] is not None:
+                ul = w["unit_label"]
+                if not isinstance(ul, str) or not ul.strip() or len(ul) > 24:
+                    findings.append(ValidationFinding("panel_spec", "invalid_calculator_unit_label", rel_path, 1, f"{prefix}.unit_label must be 1..24 chars."))
+                else:
+                    _check_safe_text(ul, f"{prefix}.unit_label")
 
     return findings
 
@@ -749,6 +929,366 @@ def _scan_agent_spec(spec_path: Path, rel_path: str, manifest: dict[str, Any] | 
     return validate_agent_spec(spec, manifest=manifest, rel_path=rel_path)
 
 
+def _walk_unsafe_markup(obj: Any, category: str, rule: str, rel_path: str, prefix: str = "") -> list[ValidationFinding]:
+    findings: list[ValidationFinding] = []
+    if isinstance(obj, str):
+        if _PANEL_UNSAFE_HTML_RE.search(obj):
+            findings.append(
+                ValidationFinding(
+                    category,
+                    rule,
+                    rel_path,
+                    1,
+                    f"Field {prefix or 'root'!r} contains disallowed script/URI markup.",
+                )
+            )
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            sub = f"{prefix}.{k}" if prefix else str(k)
+            findings.extend(_walk_unsafe_markup(v, category, rule, rel_path, sub))
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            sub = f"{prefix}[{idx}]"
+            findings.extend(_walk_unsafe_markup(item, category, rule, rel_path, sub))
+    return findings
+
+
+def validate_alert_spec(spec: Any, *, rel_path: str = "alert.json") -> list[ValidationFinding]:
+    """Validate an alert.json specification against schemas/alert.schema.json."""
+    findings: list[ValidationFinding] = []
+    if not isinstance(spec, dict):
+        return [ValidationFinding("alert_spec", "invalid_alert_json", rel_path, 1, "alert.json must be a JSON object.")]
+    allowed_keys = {
+        "schemaVersion",
+        "name",
+        "description",
+        "ruleType",
+        "timeframe",
+        "params",
+        "cooldownSeconds",
+        "maxTriggersPerHour",
+        "messageTemplate",
+        "channels",
+    }
+    extra = sorted(set(spec.keys()) - allowed_keys)
+    if extra:
+        findings.append(ValidationFinding("alert_spec", "unknown_alert_fields", rel_path, 1, f"Unsupported keys: {extra}"))
+    if spec.get("schemaVersion") != "1.0":
+        findings.append(ValidationFinding("alert_spec", "invalid_schema_version", rel_path, 1, "alert.json requires 'schemaVersion': '1.0'."))
+    rtype = str(spec.get("ruleType") or "").strip()
+    if rtype not in ALERT_RULE_TYPES:
+        findings.append(ValidationFinding("alert_spec", "invalid_rule_type", rel_path, 1, f"Unsupported ruleType {rtype!r}."))
+    tf = str(spec.get("timeframe") or "").strip()
+    if tf not in ALERT_TIMEFRAMES:
+        findings.append(ValidationFinding("alert_spec", "invalid_timeframe", rel_path, 1, f"Unsupported timeframe {tf!r}."))
+    params = spec.get("params")
+    if not isinstance(params, dict):
+        findings.append(ValidationFinding("alert_spec", "invalid_params", rel_path, 1, "alert.json requires 'params' object."))
+    elif "direction" in params and str(params["direction"]) not in ALERT_DIRECTIONS:
+        findings.append(ValidationFinding("alert_spec", "invalid_direction", rel_path, 1, f"Unsupported params.direction {params['direction']!r}."))
+    cd = spec.get("cooldownSeconds")
+    if isinstance(cd, bool) or not isinstance(cd, int) or cd < 0 or cd > 86400:
+        findings.append(ValidationFinding("alert_spec", "invalid_cooldown", rel_path, 1, "cooldownSeconds must be integer 0..86400."))
+    max_hr = spec.get("maxTriggersPerHour")
+    if isinstance(max_hr, bool) or not isinstance(max_hr, int) or max_hr < 1 or max_hr > 60:
+        findings.append(ValidationFinding("alert_spec", "invalid_max_triggers", rel_path, 1, "maxTriggersPerHour must be integer 1..60."))
+    tmpl = spec.get("messageTemplate")
+    if not isinstance(tmpl, str) or not tmpl.strip() or len(tmpl) > 500:
+        findings.append(ValidationFinding("alert_spec", "invalid_message_template", rel_path, 1, "messageTemplate must be 1..500 chars."))
+    channels = spec.get("channels")
+    if not isinstance(channels, list) or not channels or len(channels) != len(set(channels)):
+        findings.append(ValidationFinding("alert_spec", "invalid_channels", rel_path, 1, "channels must be a non-empty unique array."))
+    else:
+        for ch in channels:
+            if str(ch) not in ALERT_CHANNELS:
+                findings.append(ValidationFinding("alert_spec", "unsupported_channel", rel_path, 1, f"Unsupported alert channel {ch!r}."))
+    findings.extend(_walk_unsafe_markup(spec, "alert_safety", "unsafe_alert_markup", rel_path))
+    return findings
+
+
+def validate_strategy_spec(spec: Any, *, rel_path: str = "strategy.json") -> list[ValidationFinding]:
+    """Validate a strategy.json specification against schemas/strategy.schema.json."""
+    findings: list[ValidationFinding] = []
+    if not isinstance(spec, dict):
+        return [ValidationFinding("strategy_spec", "invalid_strategy_json", rel_path, 1, "strategy.json must be a JSON object.")]
+    allowed_keys = {"schemaVersion", "name", "description", "timeframe", "warmupBars", "defaultParams", "paramSchema", "riskDefaults"}
+    extra = sorted(set(spec.keys()) - allowed_keys)
+    if extra:
+        findings.append(ValidationFinding("strategy_spec", "unknown_strategy_fields", rel_path, 1, f"Unsupported keys: {extra}"))
+    if spec.get("schemaVersion") != "1.0":
+        findings.append(ValidationFinding("strategy_spec", "invalid_schema_version", rel_path, 1, "strategy.json requires 'schemaVersion': '1.0'."))
+    name = spec.get("name")
+    if not isinstance(name, str) or not name.strip() or len(name) > 100:
+        findings.append(ValidationFinding("strategy_spec", "invalid_name", rel_path, 1, "strategy.json requires 'name' (1..100 chars)."))
+    if not isinstance(spec.get("defaultParams"), dict):
+        findings.append(ValidationFinding("strategy_spec", "invalid_default_params", rel_path, 1, "strategy.json requires 'defaultParams' object."))
+    pschema = spec.get("paramSchema")
+    if not isinstance(pschema, dict):
+        findings.append(ValidationFinding("strategy_spec", "invalid_param_schema", rel_path, 1, "strategy.json requires 'paramSchema' object."))
+    else:
+        for pk, desc in pschema.items():
+            if not isinstance(desc, dict) or str(desc.get("type")) not in STRATEGY_PARAM_TYPES or "default" not in desc:
+                findings.append(ValidationFinding("strategy_spec", "invalid_param_descriptor", rel_path, 1, f"paramSchema.{pk} requires 'type' and 'default'."))
+    rdef = spec.get("riskDefaults")
+    if not isinstance(rdef, dict):
+        findings.append(ValidationFinding("strategy_spec", "invalid_risk_defaults", rel_path, 1, "strategy.json requires 'riskDefaults' object."))
+    else:
+        for rk in ("riskPerTradePct", "initialCapital", "commissionPerUnit", "slippageBps", "maxConcurrentPositions"):
+            if rk not in rdef:
+                findings.append(ValidationFinding("strategy_spec", "missing_risk_default", rel_path, 1, f"riskDefaults missing {rk!r}."))
+        if "sizingMode" in rdef and str(rdef["sizingMode"]) not in STRATEGY_SIZING_MODES:
+            findings.append(ValidationFinding("strategy_spec", "invalid_sizing_mode", rel_path, 1, f"Invalid sizingMode {rdef['sizingMode']!r}."))
+        rpt = rdef.get("riskPerTradePct")
+        if isinstance(rpt, bool) or not isinstance(rpt, (int, float)) or rpt <= 0 or rpt > 25:
+            findings.append(ValidationFinding("strategy_spec", "invalid_risk_pct", rel_path, 1, "riskPerTradePct must be (0, 25]."))
+        ic = rdef.get("initialCapital")
+        if isinstance(ic, bool) or not isinstance(ic, (int, float)) or ic <= 0:
+            findings.append(ValidationFinding("strategy_spec", "invalid_initial_capital", rel_path, 1, "initialCapital must be > 0."))
+        cpu = rdef.get("commissionPerUnit")
+        if isinstance(cpu, bool) or not isinstance(cpu, (int, float)) or cpu < 0:
+            findings.append(ValidationFinding("strategy_spec", "invalid_commission", rel_path, 1, "commissionPerUnit must be >= 0."))
+        sbps = rdef.get("slippageBps")
+        if isinstance(sbps, bool) or not isinstance(sbps, (int, float)) or sbps < 0 or sbps > 500:
+            findings.append(ValidationFinding("strategy_spec", "invalid_slippage_bps", rel_path, 1, "slippageBps must be 0..500."))
+        mcp = rdef.get("maxConcurrentPositions")
+        if isinstance(mcp, bool) or not isinstance(mcp, int) or mcp < 1 or mcp > 20:
+            findings.append(ValidationFinding("strategy_spec", "invalid_max_positions", rel_path, 1, "maxConcurrentPositions must be integer 1..20."))
+    findings.extend(_walk_unsafe_markup(spec, "strategy_safety", "unsafe_strategy_markup", rel_path))
+    return findings
+
+
+def validate_scanner_spec(spec: Any, *, rel_path: str = "scanner.json") -> list[ValidationFinding]:
+    """Validate a scanner.json specification against schemas/scanner.schema.json."""
+    findings: list[ValidationFinding] = []
+    if not isinstance(spec, dict):
+        return [ValidationFinding("scanner_spec", "invalid_scanner_json", rel_path, 1, "scanner.json must be a JSON object.")]
+    allowed_keys = {"schemaVersion", "name", "description", "timeframe", "lookbackBars", "filters", "rankBy", "defaultLimit", "defaultParams"}
+    extra = sorted(set(spec.keys()) - allowed_keys)
+    if extra:
+        findings.append(ValidationFinding("scanner_spec", "unknown_scanner_fields", rel_path, 1, f"Unsupported keys: {extra}"))
+    if spec.get("schemaVersion") != "1.0":
+        findings.append(ValidationFinding("scanner_spec", "invalid_schema_version", rel_path, 1, "scanner.json requires 'schemaVersion': '1.0'."))
+    tf = str(spec.get("timeframe") or "").strip()
+    if tf not in SCANNER_TIMEFRAMES:
+        findings.append(ValidationFinding("scanner_spec", "invalid_timeframe", rel_path, 1, f"Unsupported scanner timeframe {tf!r}."))
+    lb = spec.get("lookbackBars")
+    if isinstance(lb, bool) or not isinstance(lb, int) or lb < 20 or lb > 500:
+        findings.append(ValidationFinding("scanner_spec", "invalid_lookback_bars", rel_path, 1, "lookbackBars must be integer 20..500."))
+    filters = spec.get("filters")
+    if not isinstance(filters, list) or len(filters) > 24:
+        findings.append(ValidationFinding("scanner_spec", "invalid_filters", rel_path, 1, "filters must be an array (max 24 items)."))
+    else:
+        for idx, flt in enumerate(filters):
+            if not isinstance(flt, dict):
+                findings.append(ValidationFinding("scanner_spec", "invalid_filter_item", rel_path, 1, f"filters[{idx}] must be an object."))
+                continue
+            fld = str(flt.get("field") or "")
+            op = str(flt.get("op") or "")
+            if fld not in SCANNER_FIELDS:
+                findings.append(ValidationFinding("scanner_spec", "invalid_filter_field", rel_path, 1, f"filters[{idx}] unsupported field {fld!r}."))
+            if op not in DECLARATIVE_PANEL_OPS:
+                findings.append(ValidationFinding("scanner_spec", "invalid_filter_op", rel_path, 1, f"filters[{idx}] unsupported op {op!r}."))
+            has_val = "value" in flt and not isinstance(flt["value"], bool) and isinstance(flt["value"], (int, float))
+            has_cmp = "compareField" in flt and str(flt["compareField"]) in SCANNER_FIELDS
+            if has_val == has_cmp:
+                findings.append(ValidationFinding("scanner_spec", "invalid_filter_rhs", rel_path, 1, f"filters[{idx}] must provide exactly one of numeric 'value' or valid 'compareField'."))
+    rb = spec.get("rankBy")
+    if not isinstance(rb, dict) or str(rb.get("field") or "") not in SCANNER_RANK_FIELDS or str(rb.get("order") or "") not in {"asc", "desc"}:
+        findings.append(ValidationFinding("scanner_spec", "invalid_rank_by", rel_path, 1, "rankBy must specify valid 'field' and 'order' ('asc'|'desc')."))
+    lim = spec.get("defaultLimit")
+    if isinstance(lim, bool) or not isinstance(lim, int) or lim < 1 or lim > 500:
+        findings.append(ValidationFinding("scanner_spec", "invalid_default_limit", rel_path, 1, "defaultLimit must be integer 1..500."))
+    findings.extend(_walk_unsafe_markup(spec, "scanner_safety", "unsafe_scanner_markup", rel_path))
+    return findings
+
+
+def validate_grader_spec(spec: Any, *, rel_path: str = "grader.json") -> list[ValidationFinding]:
+    """Validate a grader.json specification against schemas/grader.schema.json."""
+    findings: list[ValidationFinding] = []
+    if not isinstance(spec, dict):
+        return [ValidationFinding("grader_spec", "invalid_grader_json", rel_path, 1, "grader.json must be a JSON object.")]
+    allowed_keys = {"schemaVersion", "name", "description", "autoTags", "gradingRubric", "taxLotMethod", "sessionGrouping", "disclaimer"}
+    extra = sorted(set(spec.keys()) - allowed_keys)
+    if extra:
+        findings.append(ValidationFinding("grader_spec", "unknown_grader_fields", rel_path, 1, f"Unsupported keys: {extra}"))
+    if spec.get("schemaVersion") != "1.0":
+        findings.append(ValidationFinding("grader_spec", "invalid_schema_version", rel_path, 1, "grader.json requires 'schemaVersion': '1.0'."))
+    tags = spec.get("autoTags")
+    if not isinstance(tags, list) or len(tags) > 24:
+        findings.append(ValidationFinding("grader_spec", "invalid_auto_tags", rel_path, 1, "autoTags must be an array (max 24 items)."))
+    else:
+        for idx, item in enumerate(tags):
+            if not isinstance(item, dict) or not isinstance(item.get("tag_name"), str) or not item["tag_name"].strip():
+                findings.append(ValidationFinding("grader_spec", "invalid_auto_tag_item", rel_path, 1, f"autoTags[{idx}] requires non-empty 'tag_name'."))
+    rubric = spec.get("gradingRubric")
+    if not isinstance(rubric, dict) or any(tier not in rubric or not isinstance(rubric[tier], dict) for tier in GRADER_GRADE_TIERS):
+        findings.append(ValidationFinding("grader_spec", "invalid_grading_rubric", rel_path, 1, "gradingRubric must define objects for 'A+', 'A', 'B', and 'C'."))
+    tlm = str(spec.get("taxLotMethod") or "")
+    if tlm not in GRADER_TAX_LOT_METHODS:
+        findings.append(ValidationFinding("grader_spec", "invalid_tax_lot_method", rel_path, 1, f"Unsupported taxLotMethod {tlm!r}."))
+    sg = str(spec.get("sessionGrouping") or "")
+    if sg not in GRADER_SESSION_BUCKETS:
+        findings.append(ValidationFinding("grader_spec", "invalid_session_grouping", rel_path, 1, f"Unsupported sessionGrouping {sg!r}."))
+    findings.extend(_walk_unsafe_markup(spec, "grader_safety", "unsafe_grader_markup", rel_path))
+    return findings
+
+
+def validate_chart_tool_spec(spec: Any, *, rel_path: str = "chart_tool.json") -> list[ValidationFinding]:
+    """Validate a chart_tool.json specification against schemas/chart_tool.schema.json."""
+    findings: list[ValidationFinding] = []
+    if not isinstance(spec, dict):
+        return [ValidationFinding("chart_tool_spec", "invalid_chart_tool_json", rel_path, 1, "chart_tool.json must be a JSON object.")]
+    allowed_keys = {"schemaVersion", "toolId", "label", "description", "anchorCount", "geometryType", "defaultConfig"}
+    extra = sorted(set(spec.keys()) - allowed_keys)
+    if extra:
+        findings.append(ValidationFinding("chart_tool_spec", "unknown_chart_tool_fields", rel_path, 1, f"Unsupported keys: {extra}"))
+    if spec.get("schemaVersion") != "1.0":
+        findings.append(ValidationFinding("chart_tool_spec", "invalid_schema_version", rel_path, 1, "chart_tool.json requires 'schemaVersion': '1.0'."))
+    tid = str(spec.get("toolId") or "")
+    if not SNAKE_ID_RE.match(tid):
+        findings.append(ValidationFinding("chart_tool_spec", "invalid_tool_id", rel_path, 1, f"toolId {tid!r} must be lowercase snake_case."))
+    lbl = spec.get("label")
+    if not isinstance(lbl, str) or not lbl.strip() or len(lbl) > 60:
+        findings.append(ValidationFinding("chart_tool_spec", "invalid_label", rel_path, 1, "chart_tool.json requires 'label' (1..60 chars)."))
+    ac = spec.get("anchorCount")
+    if isinstance(ac, bool) or not isinstance(ac, int) or ac < 1 or ac > 4:
+        findings.append(ValidationFinding("chart_tool_spec", "invalid_anchor_count", rel_path, 1, "anchorCount must be integer 1..4."))
+    gt = str(spec.get("geometryType") or "")
+    if gt not in CHART_TOOL_GEOMETRY_TYPES:
+        findings.append(ValidationFinding("chart_tool_spec", "invalid_geometry_type", rel_path, 1, f"Unsupported geometryType {gt!r}."))
+    if not isinstance(spec.get("defaultConfig"), dict):
+        findings.append(ValidationFinding("chart_tool_spec", "invalid_default_config", rel_path, 1, "chart_tool.json requires 'defaultConfig' object."))
+    findings.extend(_walk_unsafe_markup(spec, "chart_tool_safety", "unsafe_chart_tool_markup", rel_path))
+    return findings
+
+
+def validate_pack_spec(spec: Any, *, rel_path: str = "pack.json") -> list[ValidationFinding]:
+    """Validate a pure-JSON pack.json specification against schemas/pack.schema.json."""
+    findings: list[ValidationFinding] = []
+    if not isinstance(spec, dict):
+        return [ValidationFinding("pack_spec", "invalid_pack_json", rel_path, 1, "pack.json must be a JSON object.")]
+
+    allowed_root = {"schemaVersion", "packId", "name", "description", "author", "affiliate", "theme", "layout", "playbook", "presets"}
+    extra_root = sorted(set(spec.keys()) - allowed_root)
+    if extra_root:
+        findings.append(ValidationFinding("pack_spec", "unknown_pack_fields", rel_path, 1, f"Unsupported pack fields: {extra_root}"))
+
+    if spec.get("schemaVersion") != "1.0":
+        findings.append(ValidationFinding("pack_spec", "invalid_schema_version", rel_path, 1, "pack.json requires 'schemaVersion': '1.0'."))
+    pack_id = str(spec.get("packId") or "").strip()
+    if not PLUGIN_ID_RE.match(pack_id):
+        findings.append(ValidationFinding("pack_spec", "invalid_pack_id", rel_path, 1, f"Invalid packId {pack_id!r}."))
+    for req_field in ("name", "description", "author"):
+        val = spec.get(req_field)
+        if not isinstance(val, str) or not val.strip():
+            findings.append(ValidationFinding("pack_spec", f"missing_pack_{req_field}", rel_path, 1, f"pack.json requires non-empty '{req_field}'."))
+
+    if "affiliate" in spec and spec["affiliate"] is not None:
+        aff = spec["affiliate"]
+        if not isinstance(aff, dict):
+            findings.append(ValidationFinding("pack_spec", "invalid_affiliate", rel_path, 1, "'affiliate' must be an object."))
+        else:
+            extra_aff = sorted(set(aff.keys()) - {"code", "commissionPct", "shareUrlHint"})
+            if extra_aff:
+                findings.append(ValidationFinding("pack_spec", "unknown_affiliate_fields", rel_path, 1, f"Unsupported affiliate fields: {extra_aff}"))
+            if "code" in aff and not PACK_AFFILIATE_CODE_RE.match(str(aff["code"] or "")):
+                findings.append(ValidationFinding("pack_spec", "invalid_affiliate_code", rel_path, 1, "affiliate.code must match ^[a-zA-Z0-9_-]{2,32}$."))
+            if "commissionPct" in aff and aff["commissionPct"] != 30:
+                findings.append(ValidationFinding("pack_spec", "invalid_commission_pct", rel_path, 1, "affiliate.commissionPct must be 30."))
+
+    theme = spec.get("theme")
+    if not isinstance(theme, dict):
+        findings.append(ValidationFinding("pack_spec", "invalid_theme", rel_path, 1, "pack.json requires 'theme' object."))
+    else:
+        extra_theme = sorted(set(theme.keys()) - {"appTheme", "chartAppearance"})
+        if extra_theme:
+            findings.append(ValidationFinding("pack_spec", "unknown_theme_fields", rel_path, 1, f"Unsupported theme fields: {extra_theme}"))
+        if str(theme.get("appTheme") or "") not in PACK_APP_THEMES:
+            findings.append(ValidationFinding("pack_spec", "invalid_app_theme", rel_path, 1, f"Unsupported theme.appTheme {theme.get('appTheme')!r}."))
+        if "chartAppearance" in theme and theme["chartAppearance"] is not None:
+            ca = theme["chartAppearance"]
+            if not isinstance(ca, dict):
+                findings.append(ValidationFinding("pack_spec", "invalid_chart_appearance", rel_path, 1, "theme.chartAppearance must be an object."))
+            else:
+                extra_ca = sorted(set(ca.keys()) - {"template_id", "overrides"})
+                if extra_ca:
+                    findings.append(ValidationFinding("pack_spec", "unknown_chart_appearance_fields", rel_path, 1, f"Unsupported chartAppearance fields: {extra_ca}"))
+                if "overrides" in ca and ca["overrides"] is not None:
+                    ov = ca["overrides"]
+                    if not isinstance(ov, dict):
+                        findings.append(ValidationFinding("pack_spec", "invalid_chart_overrides", rel_path, 1, "chartAppearance.overrides must be an object."))
+                    else:
+                        for ok_key, ok_val in ov.items():
+                            if ok_key in PACK_CHART_COLOR_KEYS:
+                                if not isinstance(ok_val, str) or not PACK_SAFE_COLOR_RE.match(ok_val.strip()):
+                                    findings.append(
+                                        ValidationFinding(
+                                            "pack_safety",
+                                            "unsafe_pack_color",
+                                            rel_path,
+                                            1,
+                                            f"theme.chartAppearance.overrides.{ok_key} must be #RRGGBB or rgba(...).",
+                                        )
+                                    )
+                            elif ok_key in PACK_CHART_BOOL_KEYS:
+                                if not isinstance(ok_val, bool):
+                                    findings.append(ValidationFinding("pack_spec", "invalid_chart_bool", rel_path, 1, f"overrides.{ok_key} must be boolean."))
+                            else:
+                                findings.append(ValidationFinding("pack_spec", "unknown_chart_override_key", rel_path, 1, f"Unsupported override key {ok_key!r}."))
+
+    layout = spec.get("layout")
+    if not isinstance(layout, dict):
+        findings.append(ValidationFinding("pack_spec", "invalid_layout", rel_path, 1, "pack.json requires 'layout' object."))
+    else:
+        req_layout = {"timeframe", "chartType", "indicators", "rightDockTab", "showVolume", "logScale"}
+        extra_l = sorted(set(layout.keys()) - req_layout)
+        if extra_l:
+            findings.append(ValidationFinding("pack_spec", "unknown_layout_fields", rel_path, 1, f"Unsupported layout fields: {extra_l}"))
+        if str(layout.get("timeframe") or "") not in PACK_CHART_TIMEFRAMES:
+            findings.append(ValidationFinding("pack_spec", "invalid_layout_timeframe", rel_path, 1, f"Unsupported layout.timeframe {layout.get('timeframe')!r}."))
+        if str(layout.get("chartType") or "") not in PACK_CHART_TYPES:
+            findings.append(ValidationFinding("pack_spec", "invalid_layout_chart_type", rel_path, 1, f"Unsupported layout.chartType {layout.get('chartType')!r}."))
+        inds = layout.get("indicators")
+        if not isinstance(inds, list) or len(inds) > 16 or any(not isinstance(i, str) or not i.strip() for i in inds):
+            findings.append(ValidationFinding("pack_spec", "invalid_layout_indicators", rel_path, 1, "layout.indicators must be a list of 0..16 strings."))
+        if not isinstance(layout.get("rightDockTab"), str) or not layout["rightDockTab"].strip():
+            findings.append(ValidationFinding("pack_spec", "invalid_layout_dock_tab", rel_path, 1, "layout.rightDockTab must be a non-empty string."))
+        if not isinstance(layout.get("showVolume"), bool) or not isinstance(layout.get("logScale"), bool):
+            findings.append(ValidationFinding("pack_spec", "invalid_layout_flags", rel_path, 1, "layout.showVolume and layout.logScale must be booleans."))
+
+    playbook = spec.get("playbook")
+    if not isinstance(playbook, dict):
+        findings.append(ValidationFinding("pack_spec", "invalid_playbook", rel_path, 1, "pack.json requires 'playbook' object."))
+    else:
+        extra_pb = sorted(set(playbook.keys()) - {"name", "description", "rules", "target_rr", "max_risk_pct"})
+        if extra_pb:
+            findings.append(ValidationFinding("pack_spec", "unknown_playbook_fields", rel_path, 1, f"Unsupported playbook fields: {extra_pb}"))
+        if not isinstance(playbook.get("name"), str) or not playbook["name"].strip():
+            findings.append(ValidationFinding("pack_spec", "invalid_playbook_name", rel_path, 1, "playbook.name must be a non-empty string."))
+        rules = playbook.get("rules")
+        if not isinstance(rules, list) or not rules or len(rules) > 24 or any(not isinstance(r, str) or not r.strip() for r in rules):
+            findings.append(ValidationFinding("pack_spec", "invalid_playbook_rules", rel_path, 1, "playbook.rules must contain 1..24 non-empty strings."))
+
+    if "presets" in spec and spec["presets"] is not None:
+        if not isinstance(spec["presets"], dict):
+            findings.append(ValidationFinding("pack_spec", "invalid_presets", rel_path, 1, "presets must be an object."))
+        else:
+            extra_pr = sorted(set(spec["presets"].keys()) - {"scannerPresetId", "alertTemplate"})
+            if extra_pr:
+                findings.append(ValidationFinding("pack_spec", "unknown_presets_fields", rel_path, 1, f"Unsupported presets fields: {extra_pr}"))
+
+    findings.extend(_walk_unsafe_markup(spec, "pack_safety", "unsafe_pack_markup", rel_path))
+    return findings
+
+
+def _scan_json_spec(spec_path: Path, rel_path: str, fn: Any, category: str, err_rule: str) -> list[ValidationFinding]:
+    try:
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        return [ValidationFinding(category, err_rule, rel_path, 1, str(exc)[:160])]
+    return fn(spec, rel_path=rel_path)
+
+
 def _scan_python_ast(source: str, rel_path: str) -> list[ValidationFinding]:
     findings: list[ValidationFinding] = []
     try:
@@ -806,12 +1346,57 @@ def validate_plugin(plugin_dir: Path) -> dict[str, Any]:
     if agent_spec and (root / str(agent_spec)).is_file():
         findings.extend(_scan_agent_spec(root / str(agent_spec), str(agent_spec), manifest=manifest))
 
+    for spec_key, spec_fn, spec_cat, err_rule in (
+        ("alert_spec", validate_alert_spec, "alert_spec", "invalid_alert_json"),
+        ("strategy_spec", validate_strategy_spec, "strategy_spec", "invalid_strategy_json"),
+        ("scanner_spec", validate_scanner_spec, "scanner_spec", "invalid_scanner_json"),
+        ("grader_spec", validate_grader_spec, "grader_spec", "invalid_grader_json"),
+        ("chart_tool_spec", validate_chart_tool_spec, "chart_tool_spec", "invalid_chart_tool_json"),
+        ("pack_spec", validate_pack_spec, "pack_spec", "invalid_pack_json"),
+    ):
+        s_rel = manifest.get(spec_key) if isinstance(manifest, dict) else None
+        if s_rel and (root / str(s_rel)).is_file():
+            findings.extend(_scan_json_spec(root / str(s_rel), str(s_rel), spec_fn, spec_cat, err_rule))
+
+    canonical_slots = validated_summary.get("canonical_slots") or [
+        normalize_socket_slot(s) for s in (manifest.get("slots") or []) if isinstance(manifest, dict)
+    ]
+    is_pack = "pack" in canonical_slots
+    is_declarative = str(manifest.get("tier") or "").strip().lower() == "declarative" if isinstance(manifest, dict) else False
+    has_executable_files = False
+
     for path in sorted(root.rglob("*")):
         if any(part in SKIP_DIRS for part in path.relative_to(root).parts):
             continue
-        if not path.is_file() or path.suffix.lower() not in TEXT_SUFFIXES:
+        if not path.is_file():
             continue
         rel = path.relative_to(root).as_posix()
+        suffix = path.suffix.lower()
+        if suffix in FORBIDDEN_DECLARATIVE_SUFFIXES:
+            has_executable_files = True
+            if is_pack:
+                findings.append(
+                    ValidationFinding(
+                        "pack_safety",
+                        "forbidden_executable_in_pack",
+                        rel,
+                        1,
+                        f"Pack bundles must be pure JSON with zero executable/HTML files (found {rel}).",
+                    )
+                )
+            elif is_declarative:
+                findings.append(
+                    ValidationFinding(
+                        "plugin_safety",
+                        "forbidden_executable_in_declarative",
+                        rel,
+                        1,
+                        f"Declarative plugins may not ship executable/HTML files (found {rel}).",
+                    )
+                )
+
+        if suffix not in TEXT_SUFFIXES:
+            continue
         try:
             text = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
@@ -821,18 +1406,24 @@ def validate_plugin(plugin_dir: Path) -> dict[str, Any]:
             for rule_name, regex in AUTOMATED_EXECUTION_PATTERNS:
                 if regex.search(line):
                     findings.append(ValidationFinding("automated_execution", rule_name, rel, line_no, line.strip()[:160]))
-            if path.suffix.lower() in {".py", ".js"}:
+            for rule_name, regex in CLEANROOM_LEAK_PATTERNS:
+                if regex.search(line):
+                    findings.append(ValidationFinding("cleanroom_privacy", rule_name, rel, line_no, line.strip()[:160]))
+            if suffix in {".py", ".js"}:
                 for rule_name, regex in OBFUSCATION_PATTERNS:
                     if regex.search(line):
                         findings.append(ValidationFinding("plugin_safety", rule_name, rel, line_no, line.strip()[:160]))
-        if path.suffix.lower() == ".py":
+        if suffix == ".py":
             findings.extend(_scan_python_ast(text, rel))
+
+    restricted_mode_safe = bool(validated_summary.get("restricted_mode_safe", False) and not has_executable_files)
 
     return {
         "plugin": root.name,
         "kind": validated_summary.get("kind", "plugin"),
         "target": str(root),
         "passed": len(findings) == 0,
+        "restricted_mode_safe": restricted_mode_safe,
         "files_scanned": files_scanned,
         "finding_count": len(findings),
         "findings": [asdict(f) for f in findings],

@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tradelocal.ai/schemas/strategy.v1.schema.json",
+  "title": "TradeLocal Zero-Lookahead Strategy Spec v1.0",
+  "description": "Pure-math causal bar-by-bar backtesting specification with risk sizing, fee/slippage defaults, and parameter bounds.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "name",
+    "defaultParams",
+    "paramSchema",
+    "riskDefaults"
+  ],
+  "$defs": {
+    "paramDescriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "default"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "integer",
+            "number",
+            "boolean",
+            "string"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "default": {
+          "type": [
+            "integer",
+            "number",
+            "boolean",
+            "string"
+          ]
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "step": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "enum": {
+          "type": "array",
+          "minItems": 1
+        }
+      }
+    }
+  },
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "timeframe": {
+      "type": "string",
+      "enum": [
+        "1m",
+        "5m",
+        "15m",
+        "1H",
+        "4H",
+        "1D"
+      ],
+      "default": "1H"
+    },
+    "warmupBars": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 500,
+      "default": 25
+    },
+    "defaultParams": {
+      "type": "object",
+      "additionalProperties": {
+        "type": [
+          "integer",
+          "number",
+          "boolean",
+          "string"
+        ]
+      }
+    },
+    "paramSchema": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/paramDescriptor"
+      }
+    },
+    "riskDefaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "riskPerTradePct",
+        "initialCapital",
+        "commissionPerUnit",
+        "slippageBps",
+        "maxConcurrentPositions"
+      ],
+      "properties": {
+        "sizingMode": {
+          "type": "string",
+          "enum": [
+            "risk_r",
+            "percent_equity",
+            "fixed_qty"
+          ],
+          "default": "risk_r"
+        },
+        "riskPerTradePct": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 25,
+          "default": 1.0
+        },
+        "initialCapital": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 25000
+        },
+        "commissionPerUnit": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0
+        },
+        "slippageBps": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 500,
+          "default": 1
+        },
+        "maxConcurrentPositions": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "default": 1
+        }
+      }
+    }
+  }
+}

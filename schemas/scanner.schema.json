@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tradelocal.ai/schemas/scanner.v1.schema.json",
+  "title": "TradeLocal Multi-Symbol Scanner Spec v1.0",
+  "description": "Deterministic multi-symbol screener specification supporting 50 to 10,000 symbols with predicate filters and ranking.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "timeframe",
+    "lookbackBars",
+    "filters",
+    "rankBy",
+    "defaultLimit"
+  ],
+  "$defs": {
+    "scannerField": {
+      "type": "string",
+      "enum": [
+        "close",
+        "volume",
+        "dollar_volume",
+        "change_pct",
+        "rsi_14",
+        "ema_20",
+        "ema_50",
+        "sma_200",
+        "atr_pct",
+        "range_pos_20"
+      ]
+    },
+    "rankField": {
+      "type": "string",
+      "enum": [
+        "score",
+        "close",
+        "volume",
+        "dollar_volume",
+        "change_pct",
+        "rsi_14",
+        "ema_20",
+        "ema_50",
+        "sma_200",
+        "atr_pct",
+        "range_pos_20"
+      ]
+    },
+    "filterPredicate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "op"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/scannerField"
+        },
+        "op": {
+          "type": "string",
+          "enum": [
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "eq",
+            "ne"
+          ]
+        },
+        "value": {
+          "type": "number"
+        },
+        "compareField": {
+          "$ref": "#/$defs/scannerField"
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "value"
+          ]
+        },
+        {
+          "required": [
+            "compareField"
+          ]
+        }
+      ]
+    }
+  },
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "timeframe": {
+      "type": "string",
+      "enum": [
+        "1D",
+        "4H",
+        "1H",
+        "15m"
+      ],
+      "default": "1D"
+    },
+    "lookbackBars": {
+      "type": "integer",
+      "minimum": 20,
+      "maximum": 500,
+      "default": 60
+    },
+    "filters": {
+      "type": "array",
+      "maxItems": 24,
+      "items": {
+        "$ref": "#/$defs/filterPredicate"
+      }
+    },
+    "rankBy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "order"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/rankField"
+        },
+        "order": {
+          "type": "string",
+          "enum": [
+            "desc",
+            "asc"
+          ]
+        }
+      }
+    },
+    "defaultLimit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 500,
+      "default": 100
+    },
+    "defaultParams": {
+      "type": "object",
+      "additionalProperties": {
+        "type": [
+          "integer",
+          "number",
+          "boolean",
+          "string"
+        ]
+      }
+    }
+  }
+}

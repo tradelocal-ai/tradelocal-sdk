@@ -1,0 +1,21 @@
+{
+  "id": "obsidian-london-orb-pack",
+  "name": "Obsidian London ORB Pack",
+  "version": "1.0.0",
+  "min_app_version": "1.1.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "kind": "plugin",
+  "tier": "declarative",
+  "runtime": "declarative",
+  "runs_on": "web_desktop",
+  "slots": [
+    "pack"
+  ],
+  "pack_spec": "pack.json",
+  "permissions": [],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Zero-code pure-JSON Obsidian Dark theme, 5m/15m Opening Range Breakout chart layout, and process playbook bundle. Safe unconditionally with Restricted Mode ON."
+}

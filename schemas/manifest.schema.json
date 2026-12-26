@@ -84,12 +84,20 @@
           "panel",
           "data",
           "broker",
+          "alert",
+          "trigger",
+          "strategy",
+          "scanner",
+          "screener_rule",
+          "grader",
+          "journal_rule",
+          "chart_tool",
+          "pack",
           "agent",
           "ai_pack",
           "broker_csv_adapter",
           "data_provider",
           "chart_study",
-          "screener_rule",
           "ai_prompt_pack",
           "workspace_panel",
           "event_source",
@@ -115,6 +123,12 @@
         "null"
       ]
     },
+    "entrypoint_chart_tool": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "adapter_spec": {
       "type": [
         "string",
@@ -134,6 +148,42 @@
       ]
     },
     "agent_spec": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "alert_spec": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "strategy_spec": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "scanner_spec": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "grader_spec": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "chart_tool_spec": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pack_spec": {
       "type": [
         "string",
         "null"
@@ -296,6 +346,9 @@
           },
           "entrypoint_indicator": {
             "type": "null"
+          },
+          "entrypoint_chart_tool": {
+            "type": "null"
           }
         }
       }
@@ -345,8 +398,66 @@
                 "minLength": 1
               }
             }
+          },
+          {
+            "required": [
+              "entrypoint_chart_tool"
+            ],
+            "properties": {
+              "entrypoint_chart_tool": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
           }
         ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "slots": {
+            "contains": {
+              "const": "pack"
+            }
+          }
+        },
+        "required": [
+          "slots"
+        ]
+      },
+      "then": {
+        "required": [
+          "pack_spec",
+          "runtime"
+        ],
+        "properties": {
+          "tier": {
+            "const": "declarative"
+          },
+          "runtime": {
+            "const": "declarative"
+          },
+          "pack_spec": {
+            "type": "string",
+            "minLength": 1
+          },
+          "entrypoint_py": {
+            "type": "null"
+          },
+          "entrypoint_ui": {
+            "type": "null"
+          },
+          "entrypoint_indicator": {
+            "type": "null"
+          },
+          "entrypoint_chart_tool": {
+            "type": "null"
+          },
+          "network": {
+            "const": false
+          }
+        }
       }
     },
     {

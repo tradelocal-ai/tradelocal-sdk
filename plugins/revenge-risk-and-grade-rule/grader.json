@@ -1,0 +1,39 @@
+{
+  "schemaVersion": "1.0",
+  "name": "Revenge Risk & Playbook Grader",
+  "description": "Auto-tags rapid post-loss re-entries and oversized risk within the same account/mode scope, and grades trades A+/A/B/C.",
+  "autoTags": [
+    {
+      "tag_name": "Revenge Risk",
+      "revenge_window_minutes": 15,
+      "loss_streak_threshold": 2
+    },
+    {
+      "tag_name": "Oversized",
+      "max_risk_r": 1.5
+    }
+  ],
+  "gradingRubric": {
+    "A+": {
+      "require_followed_plan": true,
+      "require_playbook_match": true,
+      "max_violations": 0,
+      "min_r_multiple": 1.0
+    },
+    "A": {
+      "require_followed_plan": true,
+      "max_violations": 0,
+      "min_r_multiple": 0.0
+    },
+    "B": {
+      "max_violations": 1,
+      "min_r_multiple": -1.0
+    },
+    "C": {
+      "default": true
+    }
+  },
+  "taxLotMethod": "FIFO",
+  "sessionGrouping": "ny_open",
+  "disclaimer": "Informational tax-lot audit only — not tax, accounting, or legal advice."
+}

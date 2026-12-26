@@ -32,6 +32,8 @@ from tradelocal_sdk.validator import (
     DECLARATIVE_PANEL_WIDGET_TYPES,
     PLUGIN_HOOK_SLOTS,
     PLUGIN_ID_RE,
+    SLOT_ALIASES,
+    normalize_socket_slot,
     validate_plugin as run_validate_plugin,
 )
 
@@ -324,10 +326,19 @@ def _scaffold_files(
         raw_socket = "panel"
         use_declarative_panel = True
 
+    alias_to_canonical = {
+        "trigger": "alert",
+        "screener_rule": "scanner",
+        "journal_rule": "grader",
+    }
+    if raw_socket in alias_to_canonical:
+        raw_socket = alias_to_canonical[raw_socket]
+
     allowed_scaffold_sockets = (*CANONICAL_PLUGIN_SOCKETS, "ai_pack")
     if raw_socket not in allowed_scaffold_sockets:
         raise ValueError(
-            f"Unsupported socket {socket!r}. Choose one of: {', '.join(CANONICAL_PLUGIN_SOCKETS)} (or 'declarative_panel', 'ai_pack')."
+            f"Unsupported socket {socket!r}. Choose one of: {', '.join(CANONICAL_PLUGIN_SOCKETS)} "
+            "(or 'declarative_panel', 'trigger', 'screener_rule', 'journal_rule', 'ai_pack')."
         )
 
     files: dict[str, str] = {}
@@ -824,6 +835,481 @@ def _scaffold_files(
         files["manifest.json"] = json.dumps(manifest, indent=2) + "\n"
         files["prompts.json"] = json.dumps(prompts_spec, indent=2) + "\n"
 
+    elif raw_socket == "alert":
+        resolved_mode = "js_and_python"
+        manifest = {
+            "id": clean_id,
+            "name": clean_name,
+            "version": "1.0.0",
+            "min_app_version": "1.0.0",
+            "author": "Local Owner",
+            "license": "MIT",
+            "kind": "plugin",
+            "tier": "code",
+            "runtime": "js",
+            "runs_on": "web_desktop",
+            "slots": ["alert"],
+            "alert_spec": "alert.json",
+            "entrypoint_ui": "alert.js",
+            "entrypoint_py": "plugin.py",
+            "permissions": ["read:chart_bars"],
+            "network": False,
+            "allowed_hosts": [],
+            "ai_execution": False,
+            "description": clean_desc,
+        }
+        alert_spec = {
+            "schemaVersion": "1.0",
+            "name": clean_name,
+            "description": clean_desc,
+            "ruleType": "indicator_cross",
+            "timeframe": "1H",
+            "params": {"fast_period": 9, "slow_period": 21, "direction": "cross_over"},
+            "cooldownSeconds": 300,
+            "maxTriggersPerHour": 6,
+            "messageTemplate": "{symbol} ({timeframe}) {rule_name} triggered at {price} [{ts}]",
+            "channels": ["desktop"],
+        }
+        alert_js = (
+            f"export const meta = {{ id: {json.dumps(clean_id)}, params: {{ fast_period: 9, slow_period: 21 }} }};\n\n"
+            "export function evaluateAlert(payload = {}, ta = globalThis.ta) {\n"
+            "  const bars = Array.isArray(payload.bars) ? payload.bars : [];\n"
+            "  if (bars.length < 25 || !ta) return { triggered: false, reason: 'insufficient_bars' };\n"
+            "  const p = payload.params || meta.params;\n"
+            "  const fast = ta.ema(bars, p.fast_period || 9);\n"
+            "  const slow = ta.ema(bars, p.slow_period || 21);\n"
+            "  const cross = ta.crossover(fast, slow);\n"
+            "  const last = bars.length - 1;\n"
+            "  const triggered = Boolean(cross[last]);\n"
+            "  return {\n"
+            "    triggered,\n"
+            "    reason: triggered ? 'ema_crossover' : 'no_cross',\n"
+            "    price: Number(bars[last].close),\n"
+            "    metric_value: fast[last],\n"
+            "    dedupe_key: `${payload.symbol || 'SYM'}:${payload.timeframe || '1H'}:${bars[last].ts_utc || bars[last].time}`,\n"
+            "  };\n"
+            "}\n"
+        )
+        plugin_py = (
+            "from __future__ import annotations\n\n"
+            "from typing import Any\n\n\n"
+            "def _ema(vals: list[float], period: int) -> list[float | None]:\n"
+            "    out: list[float | None] = [None] * len(vals)\n"
+            "    if len(vals) < period:\n"
+            "        return out\n"
+            "    k = 2.0 / (period + 1)\n"
+            "    prev = sum(vals[:period]) / period\n"
+            "    out[period - 1] = prev\n"
+            "    for i in range(period, len(vals)):\n"
+            "        prev = vals[i] * k + prev * (1.0 - k)\n"
+            "        out[i] = prev\n"
+            "    return out\n\n\n"
+            "def evaluate_alert(_ctx: Any, payload: dict[str, Any]) -> dict[str, Any]:\n"
+            "    bars = payload.get('bars') or []\n"
+            "    if len(bars) < 25:\n"
+            "        return {'triggered': False, 'reason': 'insufficient_bars'}\n"
+            "    closes = [float(b['close']) for b in bars]\n"
+            "    params = payload.get('params') or {}\n"
+            "    fast = _ema(closes, int(params.get('fast_period', 9)))\n"
+            "    slow = _ema(closes, int(params.get('slow_period', 21)))\n"
+            "    i = len(bars) - 1\n"
+            "    triggered = bool(fast[i - 1] is not None and slow[i - 1] is not None and fast[i] is not None and slow[i] is not None and fast[i - 1] <= slow[i - 1] and fast[i] > slow[i])\n"
+            "    return {\n"
+            "        'triggered': triggered,\n"
+            "        'reason': 'ema_crossover' if triggered else 'no_cross',\n"
+            "        'price': closes[i],\n"
+            "        'metric_value': fast[i],\n"
+            "        'dedupe_key': f\"{payload.get('symbol', 'SYM')}:{payload.get('timeframe', '1H')}:{bars[i].get('ts_utc', bars[i].get('time'))}\",\n"
+            "    }\n\n\n"
+            "def register(ctx: Any) -> None:\n"
+            "    ctx.register_hook('alert', {'id': " + json.dumps(clean_id) + ", 'evaluate_alert': evaluate_alert, 'default_params': {'fast_period': 9, 'slow_period': 21}})\n"
+        )
+        files["manifest.json"] = json.dumps(manifest, indent=2) + "\n"
+        files["alert.json"] = json.dumps(alert_spec, indent=2) + "\n"
+        files["alert.js"] = alert_js
+        files["plugin.py"] = plugin_py
+
+    elif raw_socket == "strategy":
+        resolved_mode = "js_and_python"
+        manifest = {
+            "id": clean_id,
+            "name": clean_name,
+            "version": "1.0.0",
+            "min_app_version": "1.0.0",
+            "author": "Local Owner",
+            "license": "MIT",
+            "kind": "plugin",
+            "tier": "code",
+            "runtime": "js",
+            "runs_on": "web_desktop",
+            "slots": ["strategy"],
+            "strategy_spec": "strategy.json",
+            "entrypoint_ui": "strategy.js",
+            "entrypoint_py": "plugin.py",
+            "permissions": ["read:chart_bars"],
+            "network": False,
+            "allowed_hosts": [],
+            "ai_execution": False,
+            "description": clean_desc,
+        }
+        strat_spec = {
+            "schemaVersion": "1.0",
+            "name": clean_name,
+            "description": clean_desc,
+            "timeframe": "1H",
+            "warmupBars": 25,
+            "defaultParams": {"fast_ema": 9, "slow_ema": 21, "atr_stop_mult": 1.5, "reward_r": 2.0},
+            "paramSchema": {
+                "fast_ema": {"type": "integer", "label": "Fast EMA", "default": 9, "min": 2, "max": 100},
+                "slow_ema": {"type": "integer", "label": "Slow EMA", "default": 21, "min": 5, "max": 300},
+            },
+            "riskDefaults": {
+                "sizingMode": "risk_r",
+                "riskPerTradePct": 1.0,
+                "initialCapital": 25000,
+                "commissionPerUnit": 0.0,
+                "slippageBps": 1.0,
+                "maxConcurrentPositions": 1,
+            },
+        }
+        strat_js = (
+            f"export const meta = {{ id: {json.dumps(clean_id)}, params: {{ fast_ema: 9, slow_ema: 21, atr_stop_mult: 1.5, reward_r: 2.0 }} }};\n\n"
+            "export function onBar(state = {}, bar, index, bars, params = {}, ta = globalThis.ta) {\n"
+            "  const causalBars = Array.isArray(bars) ? bars.slice(0, index + 1) : [];\n"
+            "  if (causalBars.length < 25 || !ta) return null;\n"
+            "  const p = { ...meta.params, ...params };\n"
+            "  const fast = ta.ema(causalBars, p.fast_ema);\n"
+            "  const slow = ta.ema(causalBars, p.slow_ema);\n"
+            "  const atrVals = ta.atr(causalBars, 14);\n"
+            "  const i = causalBars.length - 1;\n"
+            "  if (fast[i] == null || slow[i] == null || fast[i - 1] == null || slow[i - 1] == null || atrVals[i] == null) return null;\n"
+            "  if (fast[i - 1] <= slow[i - 1] && fast[i] > slow[i]) {\n"
+            "    const stopDist = Math.max(atrVals[i] * p.atr_stop_mult, 1e-6);\n"
+            "    return { action: 'enter_long', side: 'long', stop_price: bar.close - stopDist, target_price: bar.close + stopDist * p.reward_r, reason: 'ema_bull_cross' };\n"
+            "  }\n"
+            "  if (fast[i - 1] >= slow[i - 1] && fast[i] < slow[i]) {\n"
+            "    const stopDist = Math.max(atrVals[i] * p.atr_stop_mult, 1e-6);\n"
+            "    return { action: 'enter_short', side: 'short', stop_price: bar.close + stopDist, target_price: bar.close - stopDist * p.reward_r, reason: 'ema_bear_cross' };\n"
+            "  }\n"
+            "  return null;\n"
+            "}\n"
+        )
+        plugin_py = (
+            "from __future__ import annotations\n\n"
+            "from typing import Any\n\n\n"
+            "def _ema(vals: list[float], period: int) -> list[float | None]:\n"
+            "    out: list[float | None] = [None] * len(vals)\n"
+            "    if len(vals) < period:\n"
+            "        return out\n"
+            "    k = 2.0 / (period + 1)\n"
+            "    prev = sum(vals[:period]) / period\n"
+            "    out[period - 1] = prev\n"
+            "    for i in range(period, len(vals)):\n"
+            "        prev = vals[i] * k + prev * (1.0 - k)\n"
+            "        out[i] = prev\n"
+            "    return out\n\n\n"
+            "def generate_signal(_ctx: Any, bar_window: list[dict[str, Any]], params: dict[str, Any] | None = None) -> dict[str, Any] | None:\n"
+            "    if len(bar_window) < 25:\n"
+            "        return None\n"
+            "    p = params or {}\n"
+            "    closes = [float(b['close']) for b in bar_window]\n"
+            "    fast = _ema(closes, int(p.get('fast_ema', 9)))\n"
+            "    slow = _ema(closes, int(p.get('slow_ema', 21)))\n"
+            "    i = len(bar_window) - 1\n"
+            "    if fast[i - 1] is None or slow[i - 1] is None or fast[i] is None or slow[i] is None:\n"
+            "        return None\n"
+            "    atr_est = sum(float(b['high']) - float(b['low']) for b in bar_window[-14:]) / 14.0\n"
+            "    stop_dist = max(atr_est * float(p.get('atr_stop_mult', 1.5)), 1e-6)\n"
+            "    if fast[i - 1] <= slow[i - 1] and fast[i] > slow[i]:\n"
+            "        return {'action': 'enter_long', 'side': 'long', 'stop_price': closes[i] - stop_dist, 'target_price': closes[i] + stop_dist * float(p.get('reward_r', 2.0)), 'reason': 'ema_bull_cross'}\n"
+            "    if fast[i - 1] >= slow[i - 1] and fast[i] < slow[i]:\n"
+            "        return {'action': 'enter_short', 'side': 'short', 'stop_price': closes[i] + stop_dist, 'target_price': closes[i] - stop_dist * float(p.get('reward_r', 2.0)), 'reason': 'ema_bear_cross'}\n"
+            "    return None\n\n\n"
+            "def register(ctx: Any) -> None:\n"
+            "    ctx.register_hook('strategy', {'id': " + json.dumps(clean_id) + ", 'generate_signal': generate_signal})\n"
+        )
+        files["manifest.json"] = json.dumps(manifest, indent=2) + "\n"
+        files["strategy.json"] = json.dumps(strat_spec, indent=2) + "\n"
+        files["strategy.js"] = strat_js
+        files["plugin.py"] = plugin_py
+
+    elif raw_socket == "scanner":
+        resolved_mode = "js_and_python"
+        manifest = {
+            "id": clean_id,
+            "name": clean_name,
+            "version": "1.0.0",
+            "min_app_version": "1.0.0",
+            "author": "Local Owner",
+            "license": "MIT",
+            "kind": "plugin",
+            "tier": "code",
+            "runtime": "js",
+            "runs_on": "web_desktop",
+            "slots": ["scanner"],
+            "scanner_spec": "scanner.json",
+            "entrypoint_ui": "scanner.js",
+            "entrypoint_py": "plugin.py",
+            "permissions": ["read:chart_bars"],
+            "network": False,
+            "allowed_hosts": [],
+            "ai_execution": False,
+            "description": clean_desc,
+        }
+        scan_spec = {
+            "schemaVersion": "1.0",
+            "name": clean_name,
+            "description": clean_desc,
+            "timeframe": "1D",
+            "lookbackBars": 60,
+            "filters": [{"field": "close", "op": "gt", "compareField": "ema_20"}],
+            "rankBy": {"field": "score", "order": "desc"},
+            "defaultLimit": 100,
+        }
+        scan_js = (
+            f"export const meta = {{ id: {json.dumps(clean_id)}, params: {{}} }};\n\n"
+            "export function scoreSymbol(symbol, bars, _params = {}, ta = globalThis.ta) {\n"
+            "  if (!Array.isArray(bars) || bars.length < 20) return null;\n"
+            "  const n = bars.length;\n"
+            "  const last = bars[n - 1];\n"
+            "  const prev = bars[n - 2];\n"
+            "  const ema20 = ta ? ta.ema(bars, 20)[n - 1] : last.close;\n"
+            "  const changePct = prev.close ? ((last.close - prev.close) / prev.close) * 100 : 0;\n"
+            "  const score = Number((changePct + (last.close > (ema20 || last.close) ? 10 : 0)).toFixed(2));\n"
+            "  return { symbol, match: true, score, change_pct: Number(changePct.toFixed(2)), last_close: last.close, volume: last.volume || 0, signal_label: 'Trend' };\n"
+            "}\n"
+        )
+        plugin_py = (
+            "from __future__ import annotations\n\n"
+            "from typing import Any\n\n\n"
+            "def score_symbol(symbol: str, bars: list[dict[str, Any]], _params: dict[str, Any] | None = None) -> dict[str, Any] | None:\n"
+            "    if len(bars) < 20:\n"
+            "        return None\n"
+            "    last = bars[-1]\n"
+            "    prev = bars[-2]\n"
+            "    c = float(last['close'])\n"
+            "    pc = float(prev['close']) or 1.0\n"
+            "    ema20 = sum(float(b['close']) for b in bars[-20:]) / 20.0\n"
+            "    chg = ((c - pc) / pc) * 100.0\n"
+            "    score = round(chg + (10.0 if c > ema20 else 0.0), 2)\n"
+            "    return {'symbol': symbol, 'match': True, 'score': score, 'change_pct': round(chg, 2), 'last_close': c, 'volume': float(last.get('volume', 0.0)), 'signal_label': 'Trend'}\n\n\n"
+            "def evaluate_scanner_batch(_ctx: Any, symbol_bars_map: dict[str, list[dict[str, Any]]], params: dict[str, Any] | None = None) -> list[dict[str, Any]]:\n"
+            "    rows = [r for sym, sb in symbol_bars_map.items() if (r := score_symbol(sym, sb, params)) is not None]\n"
+            "    rows.sort(key=lambda r: r['score'], reverse=True)\n"
+            "    return rows\n\n\n"
+            "def register(ctx: Any) -> None:\n"
+            "    ctx.register_hook('scanner', {'id': " + json.dumps(clean_id) + ", 'score_symbol': score_symbol, 'evaluate_scanner_batch': evaluate_scanner_batch})\n"
+        )
+        files["manifest.json"] = json.dumps(manifest, indent=2) + "\n"
+        files["scanner.json"] = json.dumps(scan_spec, indent=2) + "\n"
+        files["scanner.js"] = scan_js
+        files["plugin.py"] = plugin_py
+
+    elif raw_socket == "grader":
+        resolved_mode = "js_and_python"
+        manifest = {
+            "id": clean_id,
+            "name": clean_name,
+            "version": "1.0.0",
+            "min_app_version": "1.0.0",
+            "author": "Local Owner",
+            "license": "MIT",
+            "kind": "plugin",
+            "tier": "code",
+            "runtime": "js",
+            "runs_on": "web_desktop",
+            "slots": ["grader"],
+            "grader_spec": "grader.json",
+            "entrypoint_ui": "grader.js",
+            "entrypoint_py": "plugin.py",
+            "permissions": ["read:ledger_readonly"],
+            "network": False,
+            "allowed_hosts": [],
+            "ai_execution": False,
+            "description": clean_desc,
+        }
+        grader_spec = {
+            "schemaVersion": "1.0",
+            "name": clean_name,
+            "description": clean_desc,
+            "autoTags": [{"tag_name": "Revenge Risk", "revenge_window_minutes": 15}],
+            "gradingRubric": {
+                "A+": {"require_followed_plan": True, "require_playbook_match": True, "max_violations": 0, "min_r_multiple": 1.0},
+                "A": {"require_followed_plan": True, "max_violations": 0, "min_r_multiple": 0.0},
+                "B": {"max_violations": 1, "min_r_multiple": -1.0},
+                "C": {"default": True},
+            },
+            "taxLotMethod": "FIFO",
+            "sessionGrouping": "ny_open",
+        }
+        grader_js = (
+            f"export const meta = {{ id: {json.dumps(clean_id)}, params: {{ revenge_window_minutes: 15 }} }};\n\n"
+            "export function gradeTrade(trade, contextTrades = [], _playbooks = [], params = {}) {\n"
+            "  const winMin = Number(params.revenge_window_minutes || meta.params.revenge_window_minutes);\n"
+            "  const scope = (t) => `${t.account_id ?? ''}|${Number(t.is_paper || 0)}|${t.backtest_session_id ?? ''}`;\n"
+            "  const myScope = scope(trade);\n"
+            "  const entryMs = Date.parse(trade.entry_time || '') || 0;\n"
+            "  const tags = [];\n"
+            "  const violations = [];\n"
+            "  for (const prev of contextTrades) {\n"
+            "    if (!prev || prev.id === trade.id || scope(prev) !== myScope) continue;\n"
+            "    const exitMs = Date.parse(prev.exit_time || '') || 0;\n"
+            "    if (Number(prev.r_multiple || 0) < 0 && entryMs > exitMs && (entryMs - exitMs) <= winMin * 60000) {\n"
+            "      tags.push('Revenge Risk');\n"
+            "      violations.push('rapid_reentry_after_loss');\n"
+            "      break;\n"
+            "    }\n"
+            "  }\n"
+            "  const r = Number(trade.r_multiple || 0);\n"
+            "  const followed = Boolean(trade.followed_plan);\n"
+            "  let grade = 'C';\n"
+            "  if (followed && !violations.length && trade.playbook_id && r >= 1.0) grade = 'A+';\n"
+            "  else if (followed && !violations.length && r >= 0) grade = 'A';\n"
+            "  else if (violations.length <= 1 && r >= -1.0 && !tags.includes('Revenge Risk')) grade = 'B';\n"
+            "  return { grade, tags, adherence_delta: violations.length ? -0.25 : 0.1, violations, notes: '' };\n"
+            "}\n"
+        )
+        plugin_py = (
+            "from __future__ import annotations\n\n"
+            "from datetime import datetime\n"
+            "from typing import Any\n\n\n"
+            "def _parse_iso(ts: str) -> float:\n"
+            "    if not ts:\n"
+            "        return 0.0\n"
+            "    return datetime.fromisoformat(str(ts).replace('Z', '+00:00')).timestamp()\n\n\n"
+            "def grade_trade(_ctx: Any, trade: dict[str, Any], context_trades: list[dict[str, Any]], _playbooks: list[dict[str, Any]], params: dict[str, Any] | None = None) -> dict[str, Any]:\n"
+            "    win_sec = float((params or {}).get('revenge_window_minutes', 15)) * 60.0\n"
+            "    scope = lambda t: (t.get('account_id'), int(t.get('is_paper') or 0), str(t.get('backtest_session_id') or ''))\n"
+            "    my_scope = scope(trade)\n"
+            "    entry_ts = _parse_iso(str(trade.get('entry_time') or ''))\n"
+            "    tags: list[str] = []\n"
+            "    violations: list[str] = []\n"
+            "    for prev in context_trades:\n"
+            "        if not isinstance(prev, dict) or prev.get('id') == trade.get('id') or scope(prev) != my_scope:\n"
+            "            continue\n"
+            "        exit_ts = _parse_iso(str(prev.get('exit_time') or ''))\n"
+            "        if float(prev.get('r_multiple') or 0.0) < 0.0 and 0.0 < (entry_ts - exit_ts) <= win_sec:\n"
+            "            tags.append('Revenge Risk')\n"
+            "            violations.append('rapid_reentry_after_loss')\n"
+            "            break\n"
+            "    r = float(trade.get('r_multiple') or 0.0)\n"
+            "    followed = bool(trade.get('followed_plan', False))\n"
+            "    if followed and not violations and trade.get('playbook_id') and r >= 1.0:\n"
+            "        grade = 'A+'\n"
+            "    elif followed and not violations and r >= 0.0:\n"
+            "        grade = 'A'\n"
+            "    elif len(violations) <= 1 and r >= -1.0 and 'Revenge Risk' not in tags:\n"
+            "        grade = 'B'\n"
+            "    else:\n"
+            "        grade = 'C'\n"
+            "    return {'grade': grade, 'tags': tags, 'adherence_delta': -0.25 if violations else 0.1, 'violations': violations, 'notes': ''}\n\n\n"
+            "def register(ctx: Any) -> None:\n"
+            "    ctx.register_hook('grader', {'id': " + json.dumps(clean_id) + ", 'grade_trade': grade_trade})\n"
+        )
+        files["manifest.json"] = json.dumps(manifest, indent=2) + "\n"
+        files["grader.json"] = json.dumps(grader_spec, indent=2) + "\n"
+        files["grader.js"] = grader_js
+        files["plugin.py"] = plugin_py
+
+    elif raw_socket == "chart_tool":
+        resolved_mode = "js"
+        tool_id = clean_id.replace("-", "_")
+        manifest = {
+            "id": clean_id,
+            "name": clean_name,
+            "version": "1.0.0",
+            "min_app_version": "1.0.0",
+            "author": "Local Owner",
+            "license": "MIT",
+            "kind": "plugin",
+            "tier": "code",
+            "runtime": "js",
+            "runs_on": "web_desktop",
+            "slots": ["chart_tool"],
+            "chart_tool_spec": "chart_tool.json",
+            "entrypoint_chart_tool": "chart_tool.js",
+            "permissions": ["read:chart_bars"],
+            "network": False,
+            "allowed_hosts": [],
+            "ai_execution": False,
+            "description": clean_desc,
+        }
+        ct_spec = {
+            "schemaVersion": "1.0",
+            "toolId": tool_id,
+            "label": clean_name[:60],
+            "description": clean_desc,
+            "anchorCount": 2,
+            "geometryType": "risk_box",
+            "defaultConfig": {"rMultiples": [1, 2], "riskColor": "#CE6D51", "rewardColor": "#6AB070"},
+        }
+        ct_js = (
+            f"export const meta = {{ toolId: {json.dumps(tool_id)}, defaultConfig: {{ rMultiples: [1, 2], riskColor: '#CE6D51', rewardColor: '#6AB070' }} }};\n\n"
+            "export function computePrimitives(drawing, bars, _helpers = {}) {\n"
+            "  const empty = { lines: [], rects: [], polylines: [], labels: [], histogramBins: [] };\n"
+            "  if (!drawing || !Array.isArray(drawing.anchors) || !drawing.anchors.length || !Array.isArray(bars) || !bars.length) return empty;\n"
+            "  const firstT = Number(bars[0].time);\n"
+            "  const lastT = Number(bars[bars.length - 1].time);\n"
+            "  const a0 = drawing.anchors[0];\n"
+            "  const a1 = drawing.anchors[1] || a0;\n"
+            "  if (Number(a0.time) > lastT) return empty;\n"
+            "  const t0 = Math.max(firstT, Number(a0.time));\n"
+            "  const t1 = Math.max(t0, Math.min(lastT, Number(a1.time || lastT)));\n"
+            "  const entry = Number(a0.price);\n"
+            "  const stop = Number(a1.price);\n"
+            "  const risk = Math.abs(entry - stop) || Math.max(entry * 0.005, 1e-4);\n"
+            "  const dir = entry >= stop ? 1 : -1;\n"
+            "  const cfg = { ...meta.defaultConfig, ...(drawing.config || {}) };\n"
+            "  const rects = [{ t0, t1, p0: entry, p1: stop, fill: cfg.riskColor, alpha: 0.16 }];\n"
+            "  const lines = [{ t0, t1, p0: entry, p1: entry, color: '#E5C983', width: 1.5 }];\n"
+            "  const labels = [];\n"
+            "  for (const r of (cfg.rMultiples || [1, 2])) {\n"
+            "    const target = entry + dir * risk * Number(r);\n"
+            "    lines.push({ t0, t1, p0: target, p1: target, color: cfg.rewardColor, width: 1, dashed: true });\n"
+            "    labels.push({ time: t1, price: target, text: `${r}R`, color: cfg.rewardColor });\n"
+            "  }\n"
+            "  return { lines, rects, polylines: [], labels, histogramBins: [] };\n"
+            "}\n"
+        )
+        files["manifest.json"] = json.dumps(manifest, indent=2) + "\n"
+        files["chart_tool.json"] = json.dumps(ct_spec, indent=2) + "\n"
+        files["chart_tool.js"] = ct_js
+
+    elif raw_socket == "pack":
+        resolved_mode = "declarative"
+        manifest = {
+            "id": clean_id,
+            "name": clean_name,
+            "version": "1.0.0",
+            "min_app_version": "1.0.0",
+            "author": "Local Owner",
+            "license": "MIT",
+            "kind": "plugin",
+            "tier": "declarative",
+            "runtime": "declarative",
+            "runs_on": "web_desktop",
+            "slots": ["pack"],
+            "pack_spec": "pack.json",
+            "permissions": [],
+            "network": False,
+            "allowed_hosts": [],
+            "ai_execution": False,
+            "description": clean_desc,
+        }
+        pack_spec = {
+            "schemaVersion": "1.0",
+            "packId": clean_id,
+            "name": clean_name,
+            "description": clean_desc,
+            "author": "Local Owner",
+            "affiliate": {"code": "LOCAL30", "commissionPct": 30},
+            "theme": {"appTheme": "black-obsidian", "chartAppearance": {"template_id": "obsidian-gold", "overrides": {"background": "#050507"}}},
+            "layout": {"timeframe": "15m", "chartType": "candles", "indicators": ["ema-ribbon-study"], "rightDockTab": "objects", "showVolume": True, "logScale": False},
+            "playbook": {"name": f"{clean_name} Playbook", "rules": ["Define invalidation level before entry.", "Cap single-trade risk at 1R."], "target_rr": 2.0, "max_risk_pct": 1.0},
+        }
+        files["manifest.json"] = json.dumps(manifest, indent=2) + "\n"
+        files["pack.json"] = json.dumps(pack_spec, indent=2) + "\n"
+
     return {
         "ok": True,
         "read_only": True,
@@ -851,8 +1337,8 @@ class TradeLocalSdkMCPServer:
             "resources": [
                 {
                     "uri": "sdk://sockets",
-                    "name": "TradeLocal 2-Layer Architecture, 5 Sockets & Manifest Schema",
-                    "description": "Probabilistic upstream Local Agents (agent) + downstream Deterministic Plugins (indicator, panel, data, broker), legacy aliases, and manifest.schema.json.",
+                    "name": "TradeLocal 2-Layer Architecture, 11 Sockets & Manifest Schema",
+                    "description": "Probabilistic upstream Local Agents (agent) + 10 downstream Deterministic Plugin sockets (indicator, panel, data, broker, alert, strategy, scanner, grader, chart_tool, pack), aliases, and manifest.schema.json.",
                     "mimeType": "application/json",
                 },
                 {
@@ -880,9 +1366,15 @@ class TradeLocalSdkMCPServer:
                     "mimeType": "application/json",
                 },
                 {
+                    "uri": "sdk://socket-schemas",
+                    "name": "Schemas for Alert, Strategy, Scanner, Grader, Chart Tool & Pack Sockets",
+                    "description": "JSON Schema Draft 2020-12 specs for alert.json, strategy.json, scanner.json, grader.json, chart_tool.json, and zero-code pack.json.",
+                    "mimeType": "application/json",
+                },
+                {
                     "uri": "sdk://compliance-rules",
                     "name": "Obsidian Safety Model & AST Compliance Guardrails",
-                    "description": "Two-layer trust boundary, Restricted Mode, anti-AI-washing rules, sandbox rules, network allowlist enforcement, and static/AST compliance checks.",
+                    "description": "Two-layer trust boundary, Restricted Mode, pure-JSON pack safety, anti-AI-washing rules, sandbox rules, network allowlist enforcement, and static/AST compliance checks.",
                     "mimeType": "application/json",
                 },
             ]
@@ -903,6 +1395,7 @@ class TradeLocalSdkMCPServer:
                 "uri": uri,
                 "sdk_version": __version__,
                 "canonical_sockets": list(CANONICAL_PLUGIN_SOCKETS),
+                "slot_aliases": dict(SLOT_ALIASES),
                 "legacy_v1_slots": list(PLUGIN_HOOK_SLOTS),
                 "sockets": [
                     {
@@ -936,6 +1429,57 @@ class TradeLocalSdkMCPServer:
                         "entrypoint": "connector_spec (connector.json) + entrypoint_py (plugin.py)",
                         "contract": "127.0.0.1 loopback only, human-in-the-loop lifecycle callbacks, ai_execution=false",
                         "reference": "plugins/local-gateway-reference",
+                    },
+                    {
+                        "socket": "alert",
+                        "aliases": ["trigger"],
+                        "runtime": "js | python | declarative",
+                        "runs_on": "web_desktop",
+                        "entrypoint": "alert_spec (alert.json) + optional alert.js (entrypoint_ui) / plugin.py (entrypoint_py)",
+                        "contract": "evaluateAlert(payload, ta) / evaluate_alert(ctx, payload) -> { triggered, reason, price, metric_value, dedupe_key }",
+                        "reference": "plugins/watchlist-ema-rsi-alert",
+                    },
+                    {
+                        "socket": "strategy",
+                        "runtime": "js | python",
+                        "runs_on": "web_desktop",
+                        "entrypoint": "strategy_spec (strategy.json) + strategy.js (entrypoint_ui) / plugin.py (entrypoint_py)",
+                        "contract": "Causal zero-lookahead onBar(state, bar, index, bars, params, ta) / generate_signal(ctx, bar_window)",
+                        "reference": "plugins/ema-crossover-atr-strategy",
+                    },
+                    {
+                        "socket": "scanner",
+                        "aliases": ["screener_rule"],
+                        "runtime": "js | python | declarative",
+                        "runs_on": "web_desktop",
+                        "entrypoint": "scanner_spec (scanner.json) + optional scanner.js (entrypoint_ui) / plugin.py (entrypoint_py)",
+                        "contract": "scoreSymbol(symbol, bars, params, ta) / evaluate_scanner_batch(ctx, symbol_bars_map, params)",
+                        "reference": "plugins/momentum-regime-scanner",
+                    },
+                    {
+                        "socket": "grader",
+                        "aliases": ["journal_rule"],
+                        "runtime": "js | python | declarative",
+                        "runs_on": "web_desktop",
+                        "entrypoint": "grader_spec (grader.json) + optional grader.js (entrypoint_ui) / plugin.py (entrypoint_py)",
+                        "contract": "gradeTrade(trade, contextTrades, playbooks, params) / grade_trade(ctx, trade, context_trades, playbooks, params)",
+                        "reference": "plugins/revenge-risk-and-grade-rule",
+                    },
+                    {
+                        "socket": "chart_tool",
+                        "runtime": "js",
+                        "runs_on": "web_desktop",
+                        "entrypoint": "chart_tool_spec (chart_tool.json) + entrypoint_chart_tool (chart_tool.js)",
+                        "contract": "Pure computePrimitives(drawing, bars, { ta }) -> { lines, rects, polylines, labels, histogramBins }",
+                        "reference": "plugins/multi-target-1r-and-avwap-tool",
+                    },
+                    {
+                        "socket": "pack",
+                        "runtime": "declarative",
+                        "runs_on": "web_desktop",
+                        "entrypoint": "pack_spec (pack.json ONLY — zero executable code)",
+                        "contract": "Pure-JSON theme + layout + playbook + optional presets & affiliate code metadata. Restricted Mode ON safe.",
+                        "reference": "plugins/obsidian-london-orb-pack",
                     },
                     {
                         "socket": "agent",
@@ -1038,6 +1582,18 @@ class TradeLocalSdkMCPServer:
                     "agents/thesis-premortem",
                 ],
             }
+        elif uri == "sdk://socket-schemas":
+            payload = {
+                "uri": uri,
+                "schemas": {
+                    "alert": self._load_schema_file("alert.schema.json"),
+                    "strategy": self._load_schema_file("strategy.schema.json"),
+                    "scanner": self._load_schema_file("scanner.schema.json"),
+                    "grader": self._load_schema_file("grader.schema.json"),
+                    "chart_tool": self._load_schema_file("chart_tool.schema.json"),
+                    "pack": self._load_schema_file("pack.schema.json"),
+                },
+            }
         elif uri == "sdk://compliance-rules":
             payload = {
                 "uri": uri,
@@ -1126,8 +1682,25 @@ class TradeLocalSdkMCPServer:
                         "properties": {
                             "socket": {
                                 "type": "string",
-                                "enum": ["indicator", "panel", "declarative_panel", "data", "broker", "agent", "ai_pack"],
-                                "description": "Target TradeLocal socket ('agent' for Local Agents; indicator/panel/data/broker for Deterministic Plugins; legacy 'ai_pack' supported).",
+                                "enum": [
+                                    "indicator",
+                                    "panel",
+                                    "declarative_panel",
+                                    "data",
+                                    "broker",
+                                    "alert",
+                                    "trigger",
+                                    "strategy",
+                                    "scanner",
+                                    "screener_rule",
+                                    "grader",
+                                    "journal_rule",
+                                    "chart_tool",
+                                    "pack",
+                                    "agent",
+                                    "ai_pack",
+                                ],
+                                "description": "Target TradeLocal socket across all 11 canonical sockets and aliases.",
                             },
                             "plugin_id": {
                                 "type": "string",
@@ -1472,7 +2045,7 @@ class TradeLocalSdkMCPServer:
                     "instructions": (
                         "TradeLocal Plugin SDK Read-Only MCP Server (MIT). Use sdk:// resources, "
                         "scaffold_plugin (in-memory only), validate_plugin, and test_plugin to author "
-                        "compliant TradeLocal.ai plugins across all 5 sockets."
+                        "compliant TradeLocal.ai plugins across all 11 canonical sockets."
                     ),
                 }
             elif method == "ping":

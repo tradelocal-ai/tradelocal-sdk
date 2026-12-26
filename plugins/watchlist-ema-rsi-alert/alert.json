@@ -1,0 +1,25 @@
+{
+  "schemaVersion": "1.0",
+  "name": "EMA 9/21 Cross + RSI Filter",
+  "description": "Fires when fast EMA crosses slow EMA while RSI(14) confirms directional momentum within a bounded regime band.",
+  "ruleType": "indicator_cross",
+  "timeframe": "1H",
+  "params": {
+    "fast_period": 9,
+    "slow_period": 21,
+    "period": 14,
+    "rsi_min": 50,
+    "rsi_max": 78,
+    "direction": "cross_over"
+  },
+  "cooldownSeconds": 300,
+  "maxTriggersPerHour": 6,
+  "messageTemplate": "{symbol} ({timeframe}) {rule_name} triggered at {price} [{ts}]",
+  "channels": [
+    "desktop",
+    "discord",
+    "telegram",
+    "slack",
+    "ntfy"
+  ]
+}

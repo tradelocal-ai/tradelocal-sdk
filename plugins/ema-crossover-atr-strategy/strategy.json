@@ -1,0 +1,64 @@
+{
+  "schemaVersion": "1.0",
+  "name": "EMA Crossover + ATR Risk",
+  "description": "Zero-lookahead bar-by-bar EMA crossover with ATR-defined stop distance and fixed R-multiple reward target.",
+  "timeframe": "1H",
+  "warmupBars": 25,
+  "defaultParams": {
+    "fast_ema": 9,
+    "slow_ema": 21,
+    "atr_period": 14,
+    "atr_stop_mult": 1.5,
+    "reward_r": 2.0
+  },
+  "paramSchema": {
+    "fast_ema": {
+      "type": "integer",
+      "label": "Fast EMA",
+      "default": 9,
+      "min": 2,
+      "max": 100,
+      "step": 1
+    },
+    "slow_ema": {
+      "type": "integer",
+      "label": "Slow EMA",
+      "default": 21,
+      "min": 5,
+      "max": 300,
+      "step": 1
+    },
+    "atr_period": {
+      "type": "integer",
+      "label": "ATR Period",
+      "default": 14,
+      "min": 2,
+      "max": 100,
+      "step": 1
+    },
+    "atr_stop_mult": {
+      "type": "number",
+      "label": "ATR Stop Multiplier",
+      "default": 1.5,
+      "min": 0.25,
+      "max": 10.0,
+      "step": 0.25
+    },
+    "reward_r": {
+      "type": "number",
+      "label": "Reward Target (R)",
+      "default": 2.0,
+      "min": 0.5,
+      "max": 10.0,
+      "step": 0.25
+    }
+  },
+  "riskDefaults": {
+    "sizingMode": "risk_r",
+    "riskPerTradePct": 1.0,
+    "initialCapital": 25000,
+    "commissionPerUnit": 0.0,
+    "slippageBps": 1.0,
+    "maxConcurrentPositions": 1
+  }
+}

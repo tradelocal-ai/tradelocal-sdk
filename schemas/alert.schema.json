@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tradelocal.ai/schemas/alert.v1.schema.json",
+  "title": "TradeLocal Watchlist Alert Rule Spec v1.0",
+  "description": "Deterministic background watchlist rule specification with cooldown, hourly burst caps, and local/webhook channel templates.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "ruleType",
+    "timeframe",
+    "params",
+    "cooldownSeconds",
+    "maxTriggersPerHour",
+    "messageTemplate",
+    "channels"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "ruleType": {
+      "type": "string",
+      "enum": [
+        "price_cross",
+        "indicator_cross",
+        "rsi_threshold",
+        "atr_breakout",
+        "volume_spike",
+        "custom_formula"
+      ]
+    },
+    "timeframe": {
+      "type": "string",
+      "enum": [
+        "1m",
+        "5m",
+        "15m",
+        "1H",
+        "4H",
+        "1D"
+      ]
+    },
+    "params": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "fast_period": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "slow_period": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 500
+        },
+        "period": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "multiplier": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "above",
+            "below",
+            "cross_over",
+            "cross_under"
+          ]
+        }
+      }
+    },
+    "cooldownSeconds": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 86400,
+      "default": 300
+    },
+    "maxTriggersPerHour": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60,
+      "default": 6
+    },
+    "messageTemplate": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "description": "Supports placeholders: {symbol}, {timeframe}, {price}, {rule_name}, {ts}."
+    },
+    "channels": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "desktop",
+          "discord",
+          "telegram",
+          "slack",
+          "ntfy"
+        ]
+      },
+      "default": [
+        "desktop"
+      ]
+    }
+  }
+}

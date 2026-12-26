@@ -1,0 +1,25 @@
+{
+  "id": "watchlist-ema-rsi-alert",
+  "name": "Watchlist EMA Cross + RSI Alert",
+  "version": "1.0.0",
+  "min_app_version": "1.1.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "kind": "plugin",
+  "tier": "code",
+  "runtime": "js",
+  "runs_on": "web_desktop",
+  "slots": [
+    "alert"
+  ],
+  "alert_spec": "alert.json",
+  "entrypoint_ui": "alert.js",
+  "entrypoint_py": "plugin.py",
+  "permissions": [
+    "read:chart_bars"
+  ],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Deterministic EMA crossover and RSI regime filter watchlist alert with Desktop and Discord/Slack/Telegram/ntfy payload formatting."
+}

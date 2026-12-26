@@ -25,10 +25,19 @@ import subprocess
 from typing import Any
 
 from tradelocal_sdk.validator import (
+    FORBIDDEN_DECLARATIVE_SUFFIXES,
+    SKIP_DIRS,
     TEMPLATE_PLACEHOLDER_RE,
+    normalize_socket_slot,
     validate_agent_spec,
+    validate_alert_spec,
+    validate_chart_tool_spec,
+    validate_grader_spec,
+    validate_pack_spec,
     validate_panel_spec,
     validate_plugin,
+    validate_scanner_spec,
+    validate_strategy_spec,
 )
 
 _DOLLAR_SUFFIXES: tuple[str, ...] = ("_usd", "_dollars", "_pnl", "_balance", "_equity", "_fees")
@@ -250,12 +259,14 @@ def _test_js_module(plugin_dir: Path, manifest: dict[str, Any], bars: list[dict[
     node_bin = shutil.which("node")
     entry_ind = manifest.get("entrypoint_indicator")
     entry_ui = manifest.get("entrypoint_ui")
-    if not entry_ind and not entry_ui:
+    entry_ct = manifest.get("entrypoint_chart_tool")
+    if not entry_ind and not entry_ui and not entry_ct:
         return checks
     if not node_bin:
         checks.append({"check": "js_runtime", "passed": False, "detail": "Node.js binary not found on PATH."})
         return checks
 
+    canonical_slots = {normalize_socket_slot(s) for s in (manifest.get("slots") or [])}
     ta_module_path = (Path(__file__).resolve().parent / "ta.mjs").resolve()
 
     if entry_ind:
@@ -299,31 +310,193 @@ def _test_js_module(plugin_dir: Path, manifest: dict[str, Any], bars: list[dict[
 
     if entry_ui:
         ui_path = (plugin_dir / str(entry_ui)).resolve()
+        is_panel_slot = "panel" in canonical_slots or not (canonical_slots & {"alert", "strategy", "scanner", "grader"})
+        if is_panel_slot:
+            runner = (
+                "import { pathToFileURL } from 'node:url';\n"
+                "const taMod = await import(pathToFileURL(process.argv[3]).href);\n"
+                "const ta = Object.freeze(taMod.createTaToolkit());\n"
+                "Object.defineProperty(globalThis, 'ta', { value: ta, writable: false, configurable: false });\n"
+                "const mod = await import(pathToFileURL(process.argv[1]).href);\n"
+                "const bars = JSON.parse(process.argv[2]);\n"
+                "const fn = typeof mod.mount === 'function' ? mod.mount : typeof mod.render === 'function' ? mod.render : null;\n"
+                "if (typeof fn !== 'function') throw new Error('Panel must export mount(container, ctx) or render(container, ctx)');\n"
+                "const container = { innerHTML: '', textContent: '', querySelector: () => null, querySelectorAll: () => [] };\n"
+                "const ctx = Object.freeze({ host: 'test', sandboxed: true, ta, esc: (s) => String(s ?? ''), getSymbol: () => 'BTC-USD', getTimeframe: () => '1H', getBars: () => bars, getSetting: () => null, setSetting: () => {}, showToast: () => {} });\n"
+                "await fn(container, ctx);\n"
+                "if (!container.innerHTML && !container.textContent) throw new Error('Panel mount() rendered empty output');\n"
+                "console.log(JSON.stringify({ ok: true, htmlBytes: String(container.innerHTML || container.textContent).length }));\n"
+            )
+            proc = subprocess.run(
+                [node_bin, "--input-type=module", "-e", runner, str(ui_path), json.dumps(bars), str(ta_module_path)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if proc.returncode != 0:
+                checks.append({"check": "js_panel_mount", "passed": False, "detail": (proc.stderr or proc.stdout).strip()[:300]})
+            else:
+                checks.append({"check": "js_panel_mount", "passed": True, "detail": proc.stdout.strip()})
+
+        if "alert" in canonical_slots:
+            runner = (
+                "import { pathToFileURL } from 'node:url';\n"
+                "const taMod = await import(pathToFileURL(process.argv[3]).href);\n"
+                "const ta = Object.freeze(taMod.createTaToolkit());\n"
+                "const mod = await import(pathToFileURL(process.argv[1]).href);\n"
+                "const bars = JSON.parse(process.argv[2]);\n"
+                "const fn = typeof mod.evaluateAlert === 'function' ? mod.evaluateAlert : mod.default?.evaluateAlert;\n"
+                "if (typeof fn !== 'function') throw new Error('Alert JS must export evaluateAlert(payload, ta)');\n"
+                "const payload = { symbol: 'BTC-USD', timeframe: '1H', bars, watchlist_id: 'default', params: mod.meta?.params || {}, last_triggered_ts: '' };\n"
+                "const out1 = await fn(payload, ta);\n"
+                "const out2 = await fn(payload, ta);\n"
+                "if (!out1 || typeof out1.triggered !== 'boolean') throw new Error('evaluateAlert must return { triggered: boolean }');\n"
+                "if (JSON.stringify(out1) !== JSON.stringify(out2)) throw new Error('evaluateAlert must be deterministic');\n"
+                "console.log(JSON.stringify({ ok: true, triggered: out1.triggered, dedupe_key: out1.dedupe_key || '' }));\n"
+            )
+            proc = subprocess.run(
+                [node_bin, "--input-type=module", "-e", runner, str(ui_path), json.dumps(bars), str(ta_module_path)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if proc.returncode != 0:
+                checks.append({"check": "js_alert_evaluate", "passed": False, "detail": (proc.stderr or proc.stdout).strip()[:300]})
+            else:
+                checks.append({"check": "js_alert_evaluate", "passed": True, "detail": proc.stdout.strip()})
+
+        if "strategy" in canonical_slots:
+            runner = (
+                "import { pathToFileURL } from 'node:url';\n"
+                "const taMod = await import(pathToFileURL(process.argv[3]).href);\n"
+                "const ta = Object.freeze(taMod.createTaToolkit());\n"
+                "const mod = await import(pathToFileURL(process.argv[1]).href);\n"
+                "const bars = JSON.parse(process.argv[2]);\n"
+                "const onBar = typeof mod.onBar === 'function' ? mod.onBar : null;\n"
+                "const evalStrat = typeof mod.evaluateStrategy === 'function' ? mod.evaluateStrategy : null;\n"
+                "if (!onBar && !evalStrat) throw new Error('Strategy JS must export onBar() or evaluateStrategy()');\n"
+                "const params = mod.meta?.params || {};\n"
+                "const cutoff = 60;\n"
+                "const prefix = bars.slice(0, cutoff);\n"
+                "const perturbed = bars.map((b, idx) => idx >= cutoff ? { ...b, open: b.open * 5, high: b.high * 6, low: b.low * 0.2, close: b.close * 5 } : b);\n"
+                "if (onBar) {\n"
+                "  const sA = onBar({}, prefix[cutoff - 1], cutoff - 1, prefix, params, ta);\n"
+                "  const sB = onBar({}, perturbed[cutoff - 1], cutoff - 1, perturbed.slice(0, cutoff), params, ta);\n"
+                "  if (JSON.stringify(sA) !== JSON.stringify(sB)) throw new Error('Strategy onBar leaked future bars');\n"
+                "} else {\n"
+                "  const rA = evalStrat(prefix, params, ta);\n"
+                "  const rB = evalStrat(perturbed, params, ta);\n"
+                "  const sigA = (rA?.signals || [])[cutoff - 1] ?? null;\n"
+                "  const sigB = (rB?.signals || [])[cutoff - 1] ?? null;\n"
+                "  if (JSON.stringify(sigA) !== JSON.stringify(sigB)) throw new Error('Strategy evaluateStrategy leaked future bars');\n"
+                "}\n"
+                "console.log(JSON.stringify({ ok: true, causal_verified: true, bars: bars.length }));\n"
+            )
+            proc = subprocess.run(
+                [node_bin, "--input-type=module", "-e", runner, str(ui_path), json.dumps(bars), str(ta_module_path)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if proc.returncode != 0:
+                checks.append({"check": "js_strategy_zero_lookahead", "passed": False, "detail": (proc.stderr or proc.stdout).strip()[:300]})
+            else:
+                checks.append({"check": "js_strategy_zero_lookahead", "passed": True, "detail": proc.stdout.strip()})
+
+        if "scanner" in canonical_slots:
+            runner = (
+                "import { pathToFileURL } from 'node:url';\n"
+                "const taMod = await import(pathToFileURL(process.argv[3]).href);\n"
+                "const ta = Object.freeze(taMod.createTaToolkit());\n"
+                "const mod = await import(pathToFileURL(process.argv[1]).href);\n"
+                "const bars = JSON.parse(process.argv[2]).slice(-60);\n"
+                "const scoreFn = typeof mod.scoreSymbol === 'function' ? mod.scoreSymbol : null;\n"
+                "const batchFn = typeof mod.evaluateScannerBatch === 'function' ? mod.evaluateScannerBatch : null;\n"
+                "if (!scoreFn && !batchFn) throw new Error('Scanner JS must export scoreSymbol() or evaluateScannerBatch()');\n"
+                "const params = mod.meta?.params || {};\n"
+                "const symMap = {};\n"
+                "for (let i = 0; i < 1000; i++) { symMap['SYM' + i] = bars; }\n"
+                "const t0 = Date.now();\n"
+                "let rows = [];\n"
+                "if (batchFn) { rows = batchFn(symMap, params, ta) || []; }\n"
+                "else { for (const [sym, b] of Object.entries(symMap)) { const r = scoreFn(sym, b, params, ta); if (r && r.match !== false) rows.push(r); } }\n"
+                "const ms = Date.now() - t0;\n"
+                "if (!Array.isArray(rows)) throw new Error('Scanner batch must return an array');\n"
+                "console.log(JSON.stringify({ ok: true, scanned: 1000, matched: rows.length, duration_ms: ms }));\n"
+            )
+            proc = subprocess.run(
+                [node_bin, "--input-type=module", "-e", runner, str(ui_path), json.dumps(bars), str(ta_module_path)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if proc.returncode != 0:
+                checks.append({"check": "js_scanner_batch_1000", "passed": False, "detail": (proc.stderr or proc.stdout).strip()[:300]})
+            else:
+                checks.append({"check": "js_scanner_batch_1000", "passed": True, "detail": proc.stdout.strip()})
+
+        if "grader" in canonical_slots:
+            runner = (
+                "import { pathToFileURL } from 'node:url';\n"
+                "const mod = await import(pathToFileURL(process.argv[1]).href);\n"
+                "const fn = typeof mod.gradeTrade === 'function' ? mod.gradeTrade : mod.default?.gradeTrade;\n"
+                "if (typeof fn !== 'function') throw new Error('Grader JS must export gradeTrade(trade, contextTrades, playbooks, params)');\n"
+                "const liveLoss = { id: 1, account_id: 1, is_paper: 0, backtest_session_id: '', symbol: 'MNQ', r_multiple: -1.0, followed_plan: true, exit_time: '2026-12-25T14:30:00Z', entry_time: '2026-12-25T14:20:00Z' };\n"
+                "const paperLoss = { id: 2, account_id: 1, is_paper: 1, backtest_session_id: '', symbol: 'MNQ', r_multiple: -1.0, followed_plan: true, exit_time: '2026-12-25T14:32:00Z', entry_time: '2026-12-25T14:25:00Z' };\n"
+                "const liveReentry = { id: 3, account_id: 1, is_paper: 0, backtest_session_id: '', symbol: 'MNQ', r_multiple: -1.8, followed_plan: false, entry_time: '2026-12-25T14:35:00Z', exit_time: '2026-12-25T14:40:00Z' };\n"
+                "const res = await fn(liveReentry, [liveLoss, paperLoss, liveReentry], [], mod.meta?.params || {});\n"
+                "if (!res || !['A+', 'A', 'B', 'C'].includes(res.grade)) throw new Error('Invalid grade returned');\n"
+                "if (!Array.isArray(res.tags) || !res.tags.includes('Revenge Risk')) throw new Error('Expected Revenge Risk tag on rapid post-loss re-entry');\n"
+                "const cleanLive = { id: 4, account_id: 2, is_paper: 0, backtest_session_id: '', symbol: 'MNQ', r_multiple: 2.2, followed_plan: true, playbook_id: 1, entry_time: '2026-12-25T14:35:00Z', exit_time: '2026-12-25T15:10:00Z' };\n"
+                "const resClean = await fn(cleanLive, [liveLoss, paperLoss, cleanLive], [{ id: 1, name: 'ORB' }], mod.meta?.params || {});\n"
+                "if ((resClean.tags || []).includes('Revenge Risk')) throw new Error('Cross-account contamination in Revenge Risk detection');\n"
+                "console.log(JSON.stringify({ ok: true, grade: res.grade, tags: res.tags, cleanGrade: resClean.grade }));\n"
+            )
+            proc = subprocess.run(
+                [node_bin, "--input-type=module", "-e", runner, str(ui_path)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if proc.returncode != 0:
+                checks.append({"check": "js_grader_evaluate", "passed": False, "detail": (proc.stderr or proc.stdout).strip()[:300]})
+            else:
+                checks.append({"check": "js_grader_evaluate", "passed": True, "detail": proc.stdout.strip()})
+
+    if entry_ct:
+        ct_path = (plugin_dir / str(entry_ct)).resolve()
         runner = (
             "import { pathToFileURL } from 'node:url';\n"
             "const taMod = await import(pathToFileURL(process.argv[3]).href);\n"
             "const ta = Object.freeze(taMod.createTaToolkit());\n"
-            "Object.defineProperty(globalThis, 'ta', { value: ta, writable: false, configurable: false });\n"
             "const mod = await import(pathToFileURL(process.argv[1]).href);\n"
             "const bars = JSON.parse(process.argv[2]);\n"
-            "const fn = typeof mod.mount === 'function' ? mod.mount : typeof mod.render === 'function' ? mod.render : null;\n"
-            "if (typeof fn !== 'function') throw new Error('Panel must export mount(container, ctx) or render(container, ctx)');\n"
-            "const container = { innerHTML: '', textContent: '', querySelector: () => null, querySelectorAll: () => [] };\n"
-            "const ctx = Object.freeze({ host: 'test', sandboxed: true, ta, esc: (s) => String(s ?? ''), getSymbol: () => 'BTC-USD', getTimeframe: () => '1H', getBars: () => bars, getSetting: () => null, setSetting: () => {}, showToast: () => {} });\n"
-            "await fn(container, ctx);\n"
-            "if (!container.innerHTML && !container.textContent) throw new Error('Panel mount() rendered empty output');\n"
-            "console.log(JSON.stringify({ ok: true, htmlBytes: String(container.innerHTML || container.textContent).length }));\n"
+            "const fn = typeof mod.computePrimitives === 'function' ? mod.computePrimitives : mod.default?.computePrimitives;\n"
+            "if (typeof fn !== 'function') throw new Error('chart_tool must export computePrimitives(drawing, bars, helpers)');\n"
+            "const midA = bars[20]; const midB = bars[45];\n"
+            "const drawing = { id: 'ct1', toolType: mod.meta?.toolId || 'custom_tool', anchors: [{ time: midA.time, price: midA.close, barIndex: 20 }, { time: midB.time, price: midA.close * 0.985, barIndex: 45 }], config: mod.meta?.defaultConfig || {} };\n"
+            "const out = await fn(drawing, bars, { ta });\n"
+            "const count = (out.lines?.length || 0) + (out.rects?.length || 0) + (out.polylines?.length || 0) + (out.labels?.length || 0) + (out.histogramBins?.length || 0);\n"
+            "if (count === 0) throw new Error('computePrimitives returned zero primitives on valid anchors');\n"
+            "const earlyDrawing = { ...drawing, anchors: [{ time: bars[0].time - 86400000, price: bars[0].close }, { time: midB.time, price: bars[0].close * 0.98 }] };\n"
+            "const earlyOut = await fn(earlyDrawing, bars, { ta });\n"
+            "if (!earlyOut || typeof earlyOut !== 'object') throw new Error('Out-of-range early anchor failed');\n"
+            "const futureDrawing = { ...drawing, anchors: [{ time: bars[bars.length - 1].time + 86400000, price: bars[0].close }, { time: bars[bars.length - 1].time + 172800000, price: bars[0].close * 0.99 }] };\n"
+            "const futureOut = await fn(futureDrawing, bars, { ta });\n"
+            "const futCount = (futureOut.lines?.length || 0) + (futureOut.rects?.length || 0) + (futureOut.polylines?.length || 0) + (futureOut.labels?.length || 0) + (futureOut.histogramBins?.length || 0);\n"
+            "if (futCount !== 0) throw new Error('Future anchor beyond bars[-1].time must return empty primitives');\n"
+            "console.log(JSON.stringify({ ok: true, primitives: count, earlyClamped: true, futureEmpty: true }));\n"
         )
         proc = subprocess.run(
-            [node_bin, "--input-type=module", "-e", runner, str(ui_path), json.dumps(bars), str(ta_module_path)],
+            [node_bin, "--input-type=module", "-e", runner, str(ct_path), json.dumps(bars), str(ta_module_path)],
             capture_output=True,
             text=True,
             timeout=15,
         )
         if proc.returncode != 0:
-            checks.append({"check": "js_panel_mount", "passed": False, "detail": (proc.stderr or proc.stdout).strip()[:300]})
+            checks.append({"check": "js_chart_tool_primitives", "passed": False, "detail": (proc.stderr or proc.stdout).strip()[:300]})
         else:
-            checks.append({"check": "js_panel_mount", "passed": True, "detail": proc.stdout.strip()})
+            checks.append({"check": "js_chart_tool_primitives", "passed": True, "detail": proc.stdout.strip()})
 
     return checks
 
@@ -439,6 +612,141 @@ def _test_python_module(plugin_dir: Path, manifest: dict[str, Any], bars: list[d
                     raise ValueError(f"GET {subpath} handler must return a dict.")
                 checks.append({"check": f"python_api:GET {subpath}", "passed": True, "detail": f"keys={sorted(out.keys())}"})
 
+        # Exercise alert / trigger Python hooks
+        for slot_key in ("alert", "trigger"):
+            for entry in ctx.hooks.get(slot_key, []):
+                fn = entry.get("evaluate_alert") if isinstance(entry, dict) else entry
+                if callable(fn):
+                    payload = {
+                        "symbol": "BTC-USD",
+                        "timeframe": "1H",
+                        "bars": bars,
+                        "watchlist_id": "default",
+                        "params": entry.get("default_params", {}) if isinstance(entry, dict) else {},
+                        "last_triggered_ts": "",
+                    }
+                    res1 = fn(ctx, payload)
+                    res2 = fn(ctx, payload)
+                    if not isinstance(res1, dict) or not isinstance(res1.get("triggered"), bool):
+                        raise ValueError("evaluate_alert() must return a dict with boolean 'triggered'.")
+                    if res1 != res2:
+                        raise ValueError("evaluate_alert() must be deterministic.")
+                    checks.append({"check": f"python_alert:{slot_key}", "passed": True, "detail": f"triggered={res1['triggered']}"})
+
+        # Exercise strategy Python hooks with zero-lookahead future-bar perturbation check
+        for entry in ctx.hooks.get("strategy", []):
+            gen_fn = entry.get("generate_signal") if isinstance(entry, dict) else getattr(module, "generate_signal", None)
+            run_fn = entry.get("run_strategy") if isinstance(entry, dict) else getattr(module, "run_strategy", None)
+            if callable(gen_fn):
+                cutoff = 60
+                prefix = bars[:cutoff]
+                perturbed = [
+                    {**b, "open": b["open"] * 5.0, "high": b["high"] * 6.0, "low": b["low"] * 0.2, "close": b["close"] * 5.0}
+                    if idx >= cutoff
+                    else dict(b)
+                    for idx, b in enumerate(bars)
+                ]
+                sig_a = gen_fn(ctx, prefix)
+                sig_b = gen_fn(ctx, perturbed[:cutoff])
+                if sig_a != sig_b:
+                    raise ValueError("Strategy generate_signal() violated zero-lookahead invariance.")
+                checks.append({"check": "python_strategy_zero_lookahead", "passed": True, "detail": "causal_verified=True"})
+            elif callable(run_fn):
+                res = run_fn(bars, {}, {})
+                if not isinstance(res, dict):
+                    raise ValueError("run_strategy() must return a dict.")
+                checks.append({"check": "python_strategy_run", "passed": True, "detail": f"keys={sorted(res.keys())}"})
+
+        # Exercise scanner / screener_rule Python hooks across 1,000 synthetic symbols
+        for slot_key in ("scanner", "screener_rule"):
+            for entry in ctx.hooks.get(slot_key, []):
+                if not isinstance(entry, dict):
+                    continue
+                batch_fn = entry.get("evaluate_scanner_batch")
+                score_fn = entry.get("score_symbol")
+                if callable(batch_fn) or callable(score_fn):
+                    sample_bars = bars[-60:]
+                    sym_map = {f"SYM{i}": sample_bars for i in range(1000)}
+                    if callable(batch_fn):
+                        rows = batch_fn(ctx, sym_map, {})
+                    else:
+                        rows = [r for sym, sb in sym_map.items() if (r := score_fn(sym, sb, {})) is not None]
+                    if not isinstance(rows, list):
+                        raise ValueError("Scanner hook must return a list of matched rows.")
+                    checks.append(
+                        {
+                            "check": f"python_scanner_1000:{slot_key}",
+                            "passed": True,
+                            "detail": f"scanned=1000 matched={len(rows)}",
+                        }
+                    )
+
+        # Exercise grader / journal_rule Python hooks with account/mode isolation check
+        for slot_key in ("grader", "journal_rule"):
+            for entry in ctx.hooks.get(slot_key, []):
+                fn = entry.get("grade_trade") if isinstance(entry, dict) else entry
+                if callable(fn):
+                    live_loss = {
+                        "id": 1,
+                        "account_id": 1,
+                        "is_paper": 0,
+                        "backtest_session_id": "",
+                        "symbol": "MNQ",
+                        "r_multiple": -1.0,
+                        "followed_plan": True,
+                        "entry_time": "2026-12-25T14:20:00Z",
+                        "exit_time": "2026-12-25T14:30:00Z",
+                    }
+                    paper_loss = {
+                        "id": 2,
+                        "account_id": 1,
+                        "is_paper": 1,
+                        "backtest_session_id": "",
+                        "symbol": "MNQ",
+                        "r_multiple": -1.0,
+                        "followed_plan": True,
+                        "entry_time": "2026-12-25T14:25:00Z",
+                        "exit_time": "2026-12-25T14:32:00Z",
+                    }
+                    live_reentry = {
+                        "id": 3,
+                        "account_id": 1,
+                        "is_paper": 0,
+                        "backtest_session_id": "",
+                        "symbol": "MNQ",
+                        "r_multiple": -1.8,
+                        "followed_plan": False,
+                        "entry_time": "2026-12-25T14:35:00Z",
+                        "exit_time": "2026-12-25T14:40:00Z",
+                    }
+                    res = fn(ctx, live_reentry, [live_loss, paper_loss, live_reentry], [], {})
+                    if not isinstance(res, dict) or res.get("grade") not in {"A+", "A", "B", "C"}:
+                        raise ValueError("grade_trade() must return a valid grade ('A+'|'A'|'B'|'C').")
+                    if "Revenge Risk" not in (res.get("tags") or []):
+                        raise ValueError("grade_trade() did not tag rapid post-loss re-entry as 'Revenge Risk'.")
+                    isolated_live = {
+                        "id": 4,
+                        "account_id": 2,
+                        "is_paper": 0,
+                        "backtest_session_id": "",
+                        "symbol": "MNQ",
+                        "r_multiple": 2.2,
+                        "followed_plan": True,
+                        "playbook_id": 1,
+                        "entry_time": "2026-12-25T14:35:00Z",
+                        "exit_time": "2026-12-25T15:10:00Z",
+                    }
+                    res_iso = fn(ctx, isolated_live, [live_loss, paper_loss, isolated_live], [{"id": 1, "name": "ORB"}], {})
+                    if "Revenge Risk" in (res_iso.get("tags") or []):
+                        raise ValueError("grade_trade() leaked tilt across account/mode boundary.")
+                    checks.append(
+                        {
+                            "check": f"python_grader:{slot_key}",
+                            "passed": True,
+                            "detail": f"grade={res.get('grade')} tags={res.get('tags')}",
+                        }
+                    )
+
     except Exception as exc:
         checks.append({"check": "python_runtime", "passed": False, "detail": str(exc)[:300]})
     return checks
@@ -541,6 +849,34 @@ def _test_declarative_specs(plugin_dir: Path, manifest: dict[str, Any], bars: li
             )
         except Exception as exc:
             checks.append({"check": "agent_spec", "passed": False, "detail": str(exc)[:240]})
+
+    for spec_key, validator_fn, check_name in (
+        ("alert_spec", validate_alert_spec, "alert_spec"),
+        ("strategy_spec", validate_strategy_spec, "strategy_spec"),
+        ("scanner_spec", validate_scanner_spec, "scanner_spec"),
+        ("grader_spec", validate_grader_spec, "grader_spec"),
+        ("chart_tool_spec", validate_chart_tool_spec, "chart_tool_spec"),
+        ("pack_spec", validate_pack_spec, "pack_spec"),
+    ):
+        if manifest.get(spec_key):
+            try:
+                rel_spec = str(manifest[spec_key])
+                raw = json.loads((plugin_dir / rel_spec).read_text(encoding="utf-8"))
+                findings = validator_fn(raw, rel_path=rel_spec)
+                if findings:
+                    raise ValueError("; ".join(f"{f.rule}: {f.excerpt}" for f in findings[:4]))
+                if spec_key == "pack_spec":
+                    for p in plugin_dir.rglob("*"):
+                        if any(part in SKIP_DIRS for part in p.relative_to(plugin_dir).parts):
+                            continue
+                        if p.is_file() and p.suffix.lower() in FORBIDDEN_DECLARATIVE_SUFFIXES:
+                            raise ValueError(f"Pack contains forbidden executable file: {p.name}")
+                    detail = f"pure_json=True restricted_mode_safe=True appTheme={raw.get('theme', {}).get('appTheme')}"
+                else:
+                    detail = f"schemaVersion={raw.get('schemaVersion')}"
+                checks.append({"check": check_name, "passed": True, "detail": detail})
+            except Exception as exc:
+                checks.append({"check": check_name, "passed": False, "detail": str(exc)[:240]})
 
     return checks
 

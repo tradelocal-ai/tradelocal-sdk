@@ -7,7 +7,13 @@ import json
 from pathlib import Path
 
 from tradelocal_sdk.tester import test_plugin
-from tradelocal_sdk.validator import AGENT_READONLY_TOOLS, validate_plugin
+from tradelocal_sdk.validator import (
+    AGENT_READONLY_TOOLS,
+    CANONICAL_PLUGIN_SOCKETS,
+    SLOT_ALIASES,
+    normalize_socket_slot,
+    validate_plugin,
+)
 
 SDK_ROOT = Path(__file__).resolve().parents[1]
 PLUGINS_DIR = SDK_ROOT / "plugins"
@@ -25,7 +31,7 @@ def test_sdk_contains_zero_core_or_private_directories() -> None:
 
 def test_all_starter_plugins_validate_and_execute_cleanly() -> None:
     plugin_dirs = [p for p in sorted(PLUGINS_DIR.iterdir()) if p.is_dir() and (p / "manifest.json").is_file()]
-    assert len(plugin_dirs) >= 15
+    assert len(plugin_dirs) >= 21
     expected = {
         "ema-ribbon-study",
         "session-levels-lite",
@@ -35,6 +41,12 @@ def test_all_starter_plugins_validate_and_execute_cleanly() -> None:
         "local-gateway-reference",
         "example-declarative-panel",
         "example-tet-data-provider",
+        "watchlist-ema-rsi-alert",
+        "ema-crossover-atr-strategy",
+        "momentum-regime-scanner",
+        "revenge-risk-and-grade-rule",
+        "multi-target-1r-and-avwap-tool",
+        "obsidian-london-orb-pack",
     }
     assert expected.issubset({p.name for p in plugin_dirs})
     for pdir in plugin_dirs:
@@ -470,7 +482,7 @@ def test_sdk_mcp_server_resources_tools_prompts_and_scaffolding(tmp_path: Path) 
     assert srv.handle_message({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
     assert srv.handle_message({"jsonrpc": "2.0", "id": 2, "method": "ping"})["result"] == {}
 
-    # 2. All 6 resources
+    # 2. All 7 resources
     res_list = srv.handle_message({"jsonrpc": "2.0", "id": 3, "method": "resources/list"})["result"]["resources"]
     uris = [r["uri"] for r in res_list]
     assert uris == [
@@ -479,12 +491,16 @@ def test_sdk_mcp_server_resources_tools_prompts_and_scaffolding(tmp_path: Path) 
         "sdk://tet-data-contract",
         "sdk://declarative-panel-schema",
         "sdk://agent-schema",
+        "sdk://socket-schemas",
         "sdk://compliance-rules",
     ]
     for idx, uri in enumerate(uris, start=10):
         read_resp = srv.handle_message({"jsonrpc": "2.0", "id": idx, "method": "resources/read", "params": {"uri": uri}})
         content = json.loads(read_resp["result"]["contents"][0]["text"])
         assert content["uri"] == uri
+        if uri == "sdk://sockets":
+            assert len(content["canonical_sockets"]) == 11
+            assert content["canonical_sockets"][-1] == "agent"
         if uri == "sdk://ta-helpers":
             assert content["count"] == 15
             assert len(content["helpers"]) == 15
@@ -493,6 +509,8 @@ def test_sdk_mcp_server_resources_tools_prompts_and_scaffolding(tmp_path: Path) 
         if uri == "sdk://agent-schema":
             assert len(content["allowed_readonly_tools"]) == 10
             assert set(content["allowed_readonly_tools"]) == set(AGENT_READONLY_TOOLS)
+        if uri == "sdk://socket-schemas":
+            assert set(content["schemas"].keys()) == {"alert", "strategy", "scanner", "grader", "chart_tool", "pack"}
 
     # 3. All 4 read-only tools
     tools_list = srv.handle_message({"jsonrpc": "2.0", "id": 20, "method": "tools/list"})["result"]["tools"]
@@ -533,13 +551,22 @@ def test_sdk_mcp_server_resources_tools_prompts_and_scaffolding(tmp_path: Path) 
     assert test_resp["isError"] is False
     assert test_resp["structuredContent"]["passed"] is True
 
-    # scaffold_plugin across ALL 5 sockets (agent + declarative panel + legacy ai_pack) — zero disk writes AND passes live test_plugin!
+    # scaffold_plugin across ALL 11 canonical sockets + aliases — zero disk writes AND passes live test_plugin!
     scaffold_cases = [
         ("indicator", "scaf-ind", "Scaffold Indicator", {}),
         ("panel", "scaf-panel-js", "Scaffold JS Panel", {"mode": "js"}),
         ("panel", "scaf-panel-decl", "Scaffold Declarative Panel", {"declarative": True}),
         ("data", "scaf-tet-data", "Scaffold TET Data", {}),
         ("broker", "scaf-broker", "Scaffold Broker", {}),
+        ("alert", "scaf-alert", "Scaffold Alert", {}),
+        ("trigger", "scaf-trigger", "Scaffold Trigger Alias", {}),
+        ("strategy", "scaf-strategy", "Scaffold Strategy", {}),
+        ("scanner", "scaf-scanner", "Scaffold Scanner", {}),
+        ("screener_rule", "scaf-screener", "Scaffold Screener Alias", {}),
+        ("grader", "scaf-grader", "Scaffold Grader", {}),
+        ("journal_rule", "scaf-journal-rule", "Scaffold Journal Rule Alias", {}),
+        ("chart_tool", "scaf-chart-tool", "Scaffold Chart Tool", {}),
+        ("pack", "scaf-pack", "Scaffold Pack", {}),
         ("agent", "scaf-agent", "Scaffold Local Agent", {}),
         ("ai_pack", "scaf-ai-pack", "Scaffold AI Pack", {}),
     ]
@@ -565,8 +592,8 @@ def test_sdk_mcp_server_resources_tools_prompts_and_scaffolding(tmp_path: Path) 
         pdir.mkdir()
         for fname, fbody in sc["files"].items():
             (pdir / fname).write_text(fbody, encoding="utf-8")
-        assert validate_plugin(pdir)["passed"] is True
-        assert test_plugin(pdir)["passed"] is True
+        assert validate_plugin(pdir)["passed"] is True, f"{pid} failed validate_plugin"
+        assert test_plugin(pdir)["passed"] is True, f"{pid} failed test_plugin"
 
     # 4. All 4 prompts
     prompts_list = srv.handle_message({"jsonrpc": "2.0", "id": 50, "method": "prompts/list"})["result"]["prompts"]
@@ -783,3 +810,408 @@ def test_validator_blocks_ai_washing_and_agent_guardrail_violations(tmp_path: Pa
         "agent_buy_sell_directive",
         "agent_guaranteed_return",
     }.issubset(bad_rules)
+
+
+def test_declarative_panel_checklist_and_calculator_widgets_validate_cleanly(tmp_path: Path) -> None:
+    good_dir = tmp_path / "good-checklist-calc"
+    good_dir.mkdir()
+    (good_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "id": "good-checklist-calc",
+                "name": "Pre-Trade Checklist & Risk Calculator",
+                "version": "1.0.0",
+                "min_app_version": "1.0.0",
+                "author": "Tester",
+                "license": "MIT",
+                "kind": "plugin",
+                "tier": "declarative",
+                "runtime": "declarative",
+                "runs_on": "web_desktop",
+                "slots": ["panel"],
+                "panel_spec": "panel.json",
+                "network": False,
+                "allowed_hosts": [],
+                "ai_execution": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (good_dir / "panel.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "title": "Pre-Trade Guardrails",
+                "widgets": [
+                    {
+                        "type": "checklist",
+                        "title": "Before Entry",
+                        "items": [
+                            {"id": "vwap", "label": "Above VWAP", "metric": "dist_vwap_pct", "op": "gt", "value": 0},
+                            {"id": "news", "label": "News calendar checked", "default_checked": False},
+                        ],
+                    },
+                    {
+                        "type": "calculator",
+                        "title": "1R Position Size",
+                        "account_size": 25000,
+                        "risk_pct": 1.0,
+                        "entry": 100.0,
+                        "stop": 98.5,
+                        "multiplier": 1.0,
+                        "unit_label": "Shares",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    good_res = validate_plugin(good_dir)
+    assert good_res["passed"] is True, good_res["findings"]
+
+    bad_dir = tmp_path / "bad-checklist-calc"
+    bad_dir.mkdir()
+    (bad_dir / "manifest.json").write_text((good_dir / "manifest.json").read_text(encoding="utf-8").replace("good-checklist-calc", "bad-checklist-calc"), encoding="utf-8")
+    (bad_dir / "panel.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "title": "Broken Panel",
+                "widgets": [
+                    {
+                        "type": "checklist",
+                        "items": [
+                            {"label": "Bad metric", "metric": "made_up_metric", "op": "gt", "value": 1},
+                        ],
+                    },
+                    {
+                        "type": "calculator",
+                        "account_size": -500,
+                        "risk_pct": 150,
+                        "unit_label": "<script>x</script>",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bad_res = validate_plugin(bad_dir)
+    bad_rules = {f["rule"] for f in bad_res["findings"]}
+    assert bad_res["passed"] is False
+    assert {"unknown_metric_token", "invalid_calculator_range", "unsafe_panel_markup"}.issubset(bad_rules)
+
+
+def test_eleven_canonical_sockets_aliases_and_six_new_schemas() -> None:
+    assert len(CANONICAL_PLUGIN_SOCKETS) == 11
+    assert CANONICAL_PLUGIN_SOCKETS[-1] == "agent"
+    assert normalize_socket_slot("trigger") == "alert"
+    assert normalize_socket_slot("journal_rule") == "grader"
+    assert normalize_socket_slot("screener_rule") == "scanner"
+    assert SLOT_ALIASES["trigger"] == "alert"
+    assert SLOT_ALIASES["journal_rule"] == "grader"
+
+    manifest_schema = json.loads((SDK_ROOT / "schemas" / "manifest.schema.json").read_text(encoding="utf-8"))
+    slot_enum = set(manifest_schema["properties"]["slots"]["items"]["enum"])
+    assert set(CANONICAL_PLUGIN_SOCKETS).issubset(slot_enum)
+    assert {"trigger", "journal_rule", "screener_rule"}.issubset(slot_enum)
+    assert "entrypoint_chart_tool" in manifest_schema["properties"]
+    for spec_field in ("alert_spec", "strategy_spec", "scanner_spec", "grader_spec", "chart_tool_spec", "pack_spec"):
+        assert spec_field in manifest_schema["properties"]
+
+    for schema_name in ("alert", "strategy", "scanner", "grader", "chart_tool", "pack"):
+        schema_path = SDK_ROOT / "schemas" / f"{schema_name}.schema.json"
+        assert schema_path.is_file(), f"Missing schema: {schema_path}"
+        parsed = json.loads(schema_path.read_text(encoding="utf-8"))
+        assert parsed["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+
+
+def test_pack_zero_code_restricted_mode_enforcement(tmp_path: Path) -> None:
+    orb_pack = PLUGINS_DIR / "obsidian-london-orb-pack"
+    val = validate_plugin(orb_pack)
+    assert val["passed"] is True, val["findings"]
+    assert val["restricted_mode_safe"] is True
+    run = test_plugin(orb_pack)
+    assert run["passed"] is True, run["checks"]
+    assert any(c["check"] == "pack_spec" and c["passed"] for c in run["checks"])
+
+    # Reject pack with .js, .py, .mjs, .ts, or .html files or unsafe colors/script tokens
+    for bad_ext in (".py", ".js", ".mjs", ".ts", ".html"):
+        bad_pack = tmp_path / f"bad-pack-{bad_ext.lstrip('.')}"
+        bad_pack.mkdir()
+        (bad_pack / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "id": bad_pack.name,
+                    "name": "Bad Pack",
+                    "version": "1.0.0",
+                    "min_app_version": "1.1.0",
+                    "author": "Tester",
+                    "license": "MIT",
+                    "kind": "plugin",
+                    "tier": "declarative",
+                    "runtime": "declarative",
+                    "runs_on": "web_desktop",
+                    "slots": ["pack"],
+                    "pack_spec": "pack.json",
+                    "network": False,
+                    "allowed_hosts": [],
+                    "ai_execution": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (bad_pack / "pack.json").write_text(
+            json.dumps(
+                {
+                    "schemaVersion": "1.0",
+                    "packId": bad_pack.name,
+                    "name": "Bad Pack",
+                    "description": "Contains invalid executable or color.",
+                    "author": "Tester",
+                    "theme": {
+                        "appTheme": "black-obsidian",
+                        "chartAppearance": {"overrides": {"background": "red; background:url(javascript:alert(1))"}},
+                    },
+                    "layout": {
+                        "timeframe": "15m",
+                        "chartType": "candles",
+                        "indicators": [],
+                        "rightDockTab": "objects",
+                        "showVolume": True,
+                        "logScale": False,
+                    },
+                    "playbook": {"name": "Test", "rules": ["<script>alert(1)</script>"]},
+                }
+            ),
+            encoding="utf-8",
+        )
+        (bad_pack / f"evil{bad_ext}").write_text("// bad\n", encoding="utf-8")
+        res = validate_plugin(bad_pack)
+        rules = {f["rule"] for f in res["findings"]}
+        assert res["passed"] is False
+        assert "forbidden_executable_in_pack" in rules
+        assert "unsafe_pack_color" in rules
+        assert "unsafe_pack_markup" in rules
+
+
+def test_chart_tool_validation_and_mjs_rejection(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+
+    ct_dir = PLUGINS_DIR / "multi-target-1r-and-avwap-tool"
+    val = validate_plugin(ct_dir)
+    assert val["passed"] is True, val["findings"]
+    run = test_plugin(ct_dir)
+    assert run["passed"] is True, run["checks"]
+    assert any(c["check"] == "js_chart_tool_primitives" and c["passed"] for c in run["checks"])
+
+    # Verify right-to-left reversed anchors preserve a non-collapsed [t0, t1] span (t0 < t1)
+    node_bin = shutil.which("node")
+    assert node_bin is not None
+    ct_js = (ct_dir / "chart_tool.js").resolve()
+    rev_script = """
+import { pathToFileURL } from 'node:url';
+const mod = await import(pathToFileURL(process.argv[1]).href);
+const bars = Array.from({ length: 40 }, (_, i) => ({
+  time: 1766188800000 + i * 3600000,
+  open: 100 + i * 0.1,
+  high: 101 + i * 0.1,
+  low: 99 + i * 0.1,
+  close: 100.5 + i * 0.1,
+  volume: 1000,
+}));
+const drawing = {
+  id: 'rev-1',
+  anchors: [
+    { time: bars[30].time, price: 104.0 },
+    { time: bars[10].time, price: 101.0 },
+  ],
+};
+const out = mod.computePrimitives(drawing, bars, {});
+if (!out.rects.length || !out.lines.length || !out.polylines.length) {
+  throw new Error('Expected non-empty rects, lines, and AVWAP polyline on reversed anchors');
+}
+for (const r of out.rects) {
+  if (!(r.t0 < r.t1) || r.t0 !== bars[10].time || r.t1 !== bars[30].time) {
+    throw new Error(`Expected non-collapsed span [${bars[10].time}, ${bars[30].time}], got [${r.t0}, ${r.t1}]`);
+  }
+}
+for (const l of out.lines) {
+  if (!(l.t0 < l.t1)) {
+    throw new Error(`Collapsed line span [${l.t0}, ${l.t1}]`);
+  }
+}
+if (out.polylines[0].points[0].barIndex !== 10) {
+  throw new Error(`Expected AVWAP to start at barIndex 10, got ${out.polylines[0].points[0].barIndex}`);
+}
+console.log(JSON.stringify({ ok: true, t0: out.rects[0].t0, t1: out.rects[0].t1 }));
+"""
+    proc = subprocess.run(
+        [node_bin, "--input-type=module", "-e", rev_script, str(ct_js)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 0, f"Reversed-anchor chart_tool test failed: {proc.stderr or proc.stdout}"
+    assert json.loads(proc.stdout)["ok"] is True
+
+    bad_ct = tmp_path / "bad-mjs-tool"
+    bad_ct.mkdir()
+    (bad_ct / "tool.mjs").write_text("export function computePrimitives() { return {}; }\n", encoding="utf-8")
+    (bad_ct / "manifest.json").write_text(
+        json.dumps(
+            {
+                "id": "bad-mjs-tool",
+                "name": "Bad MJS Tool",
+                "version": "1.0.0",
+                "min_app_version": "1.1.0",
+                "author": "Tester",
+                "license": "MIT",
+                "kind": "plugin",
+                "tier": "code",
+                "runtime": "js",
+                "runs_on": "web_desktop",
+                "slots": ["chart_tool"],
+                "entrypoint_chart_tool": "tool.mjs",
+                "network": False,
+                "allowed_hosts": [],
+                "ai_execution": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    res = validate_plugin(bad_ct)
+    assert res["passed"] is False
+    assert any(f["rule"] == "invalid_manifest" and ".js" in f["excerpt"] for f in res["findings"])
+
+
+def test_tester_catches_strategy_lookahead_and_cleanroom_path_leak(tmp_path: Path) -> None:
+    leaky = tmp_path / "leaky-strategy"
+    leaky.mkdir()
+    (leaky / "manifest.json").write_text(
+        json.dumps(
+            {
+                "id": "leaky-strategy",
+                "name": "Leaky Strategy",
+                "version": "1.0.0",
+                "min_app_version": "1.1.0",
+                "author": "Tester",
+                "license": "MIT",
+                "kind": "plugin",
+                "tier": "code",
+                "runtime": "js",
+                "runs_on": "web_desktop",
+                "slots": ["strategy"],
+                "entrypoint_ui": "strategy.js",
+                "network": False,
+                "allowed_hosts": [],
+                "ai_execution": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (leaky / "strategy.js").write_text(
+        "export function evaluateStrategy(bars) {\n"
+        "  return { signals: bars.map((_, i) => (bars[i + 1] ? { nextClose: bars[i + 1].close } : null)) };\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    res = test_plugin(leaky)
+    assert res["passed"] is False
+    assert any(c["check"] == "js_strategy_zero_lookahead" and not c["passed"] for c in res["checks"])
+
+    path_leak = tmp_path / "path-leak-plugin"
+    path_leak.mkdir()
+    (path_leak / "manifest.json").write_text(
+        json.dumps(
+            {
+                "id": "path-leak-plugin",
+                "name": "Path Leak",
+                "version": "1.0.0",
+                "min_app_version": "1.1.0",
+                "author": "Tester",
+                "license": "MIT",
+                "kind": "plugin",
+                "tier": "code",
+                "runtime": "python",
+                "slots": ["alert"],
+                "entrypoint_py": "plugin.py",
+                "network": False,
+                "allowed_hosts": [],
+                "ai_execution": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (path_leak / "plugin.py").write_text("LEAK = '/Users/' + 'alice/secret'\n# /Users/alice/secret\ndef register(ctx): pass\n", encoding="utf-8")
+    leak_res = validate_plugin(path_leak)
+    assert leak_res["passed"] is False
+    assert any(f["rule"] == "cleanroom_local_user_path" for f in leak_res["findings"])
+
+
+def test_alias_manifests_trigger_and_journal_rule_validate_and_test(tmp_path: Path) -> None:
+    trig_dir = tmp_path / "alias-trigger"
+    trig_dir.mkdir()
+    (trig_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "id": "alias-trigger",
+                "name": "Alias Trigger",
+                "version": "1.0.0",
+                "min_app_version": "1.1.0",
+                "author": "Tester",
+                "license": "MIT",
+                "tier": "code",
+                "runtime": "python",
+                "slots": ["trigger"],
+                "entrypoint_py": "plugin.py",
+                "network": False,
+                "allowed_hosts": [],
+                "ai_execution": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (trig_dir / "plugin.py").write_text(
+        "def evaluate_alert(_ctx, payload):\n"
+        "    bars = payload.get('bars') or []\n"
+        "    return {'triggered': bool(bars), 'price': float(bars[-1]['close']) if bars else 0.0}\n"
+        "def register(ctx):\n"
+        "    ctx.register_hook('trigger', {'id': 'alias-trigger', 'evaluate_alert': evaluate_alert})\n",
+        encoding="utf-8",
+    )
+    assert validate_plugin(trig_dir)["passed"] is True
+    assert test_plugin(trig_dir)["passed"] is True
+
+    jr_dir = tmp_path / "alias-journal-rule"
+    jr_dir.mkdir()
+    (jr_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "id": "alias-journal-rule",
+                "name": "Alias Journal Rule",
+                "version": "1.0.0",
+                "min_app_version": "1.1.0",
+                "author": "Tester",
+                "license": "MIT",
+                "tier": "code",
+                "runtime": "python",
+                "slots": ["journal_rule"],
+                "entrypoint_py": "plugin.py",
+                "network": False,
+                "allowed_hosts": [],
+                "ai_execution": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (jr_dir / "plugin.py").write_text(
+        (PLUGINS_DIR / "revenge-risk-and-grade-rule" / "plugin.py")
+        .read_text(encoding="utf-8")
+        .replace("'grader'", "'journal_rule'"),
+        encoding="utf-8",
+    )
+    assert validate_plugin(jr_dir)["passed"] is True
+    assert test_plugin(jr_dir)["passed"] is True
+
+

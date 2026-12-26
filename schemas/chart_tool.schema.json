@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tradelocal.ai/schemas/chart-tool.v1.schema.json",
+  "title": "TradeLocal Interactive Chart Tool Spec v1.0",
+  "description": "Metadata and default geometry configuration for pure-JS drag-on-chart drawing tools.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "toolId",
+    "label",
+    "anchorCount",
+    "geometryType",
+    "defaultConfig"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "toolId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{1,62}$"
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 300
+    },
+    "anchorCount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4
+    },
+    "geometryType": {
+      "type": "string",
+      "enum": [
+        "risk_box",
+        "anchored_curve",
+        "profile_histogram",
+        "channel_zones",
+        "custom_primitives"
+      ]
+    },
+    "defaultConfig": {
+      "type": "object",
+      "additionalProperties": true
+    }
+  }
+}

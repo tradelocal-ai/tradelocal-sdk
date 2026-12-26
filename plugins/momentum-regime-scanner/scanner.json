@@ -1,0 +1,33 @@
+{
+  "schemaVersion": "1.0",
+  "name": "Momentum Regime Scanner",
+  "description": "Screens multi-symbol universes for close above EMA(20), constructive RSI(14), and relative volume expansion.",
+  "timeframe": "1D",
+  "lookbackBars": 60,
+  "filters": [
+    {
+      "field": "close",
+      "op": "gt",
+      "compareField": "ema_20"
+    },
+    {
+      "field": "rsi_14",
+      "op": "gte",
+      "value": 50
+    },
+    {
+      "field": "volume",
+      "op": "gt",
+      "value": 0
+    }
+  ],
+  "rankBy": {
+    "field": "score",
+    "order": "desc"
+  },
+  "defaultLimit": 100,
+  "defaultParams": {
+    "rsi_min": 50,
+    "min_rvol": 1.0
+  }
+}

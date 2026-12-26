@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.0",
+  "toolId": "multi_target_1r_and_avwap",
+  "label": "1R Multi-Target + AVWAP",
+  "description": "Two-anchor chart widget drawing entry-to-stop risk box, 1R/2R/3R reward targets, and Anchored VWAP curve.",
+  "anchorCount": 2,
+  "geometryType": "risk_box",
+  "defaultConfig": {
+    "rMultiples": [
+      1,
+      2,
+      3
+    ],
+    "showAvwap": true,
+    "riskColor": "#CE6D51",
+    "rewardColor": "#6AB070",
+    "entryColor": "#E5C983",
+    "avwapColor": "#38BDF8"
+  }
+}

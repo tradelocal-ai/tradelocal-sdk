@@ -1,0 +1,24 @@
+{
+  "id": "multi-target-1r-and-avwap-tool",
+  "name": "Multi-Target 1R Risk Box & Anchored VWAP",
+  "version": "1.0.0",
+  "min_app_version": "1.1.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "kind": "plugin",
+  "tier": "code",
+  "runtime": "js",
+  "runs_on": "web_desktop",
+  "slots": [
+    "chart_tool"
+  ],
+  "chart_tool_spec": "chart_tool.json",
+  "entrypoint_chart_tool": "chart_tool.js",
+  "permissions": [
+    "read:chart_bars"
+  ],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Interactive drag-on-chart drawing tool plotting a 1R risk zone, 1R/2R/3R target levels, and Anchored VWAP from the primary anchor."
+}
