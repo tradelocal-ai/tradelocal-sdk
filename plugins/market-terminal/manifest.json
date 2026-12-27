@@ -1,0 +1,22 @@
+{
+  "id": "market-terminal",
+  "name": "Market Terminal",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "kind": "plugin",
+  "tier": "code",
+  "runtime": "js",
+  "runs_on": "web_desktop",
+  "slots": ["panel"],
+  "dock": "sidebar",
+  "icon": "terminal",
+  "layout": "fullbleed",
+  "entrypoint_ui": "panel.js",
+  "permissions": ["read:chart_bars", "read:market_terminal"],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Retro Wall Street-style 1-page terminal with live 24/7 crypto, stock, index, gold & oil feeds, order book, live tape, volume-at-price, stock heatmap, top movers, MA strategy tester, market breadth gauge, and live newsroom wire."
+}
