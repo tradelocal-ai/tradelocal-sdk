@@ -512,11 +512,28 @@ def test_sdk_mcp_server_resources_tools_prompts_and_scaffolding(tmp_path: Path) 
         if uri == "sdk://socket-schemas":
             assert set(content["schemas"].keys()) == {"alert", "strategy", "scanner", "grader", "chart_tool", "pack"}
 
-    # 3. All 4 read-only tools
+    # 3. Tools list & readOnlyHint annotations (test_plugin executes plugin code so readOnlyHint is False)
     tools_list = srv.handle_message({"jsonrpc": "2.0", "id": 20, "method": "tools/list"})["result"]["tools"]
     tool_names = [t["name"] for t in tools_list]
     assert tool_names == ["validate_plugin", "test_plugin", "scaffold_plugin", "list_reference_plugins"]
-    assert all(t["annotations"]["readOnlyHint"] is True for t in tools_list)
+    by_name = {t["name"]: t for t in tools_list}
+    assert by_name["validate_plugin"]["annotations"]["readOnlyHint"] is True
+    assert by_name["test_plugin"]["annotations"]["readOnlyHint"] is False
+    assert by_name["scaffold_plugin"]["annotations"]["readOnlyHint"] is True
+    assert by_name["list_reference_plugins"]["annotations"]["readOnlyHint"] is True
+
+    # Traversal / outside sdk_root paths are rejected cleanly
+    for bad_tool in ("validate_plugin", "test_plugin"):
+        for bad_path in (str(tmp_path), "../../../../etc", "../outside-plugin"):
+            bad_resp = srv.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 209,
+                    "method": "tools/call",
+                    "params": {"name": bad_tool, "arguments": {"plugin_path": bad_path}},
+                }
+            )
+            assert bad_resp.get("result", {}).get("isError") is True or "error" in bad_resp
 
     # list_reference_plugins (now returns both deterministic plugins and showcase agents)
     ref_resp = srv.handle_message(

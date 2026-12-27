@@ -1660,8 +1660,13 @@ class TradeLocalSdkMCPServer:
                 },
                 {
                     "name": "test_plugin",
-                    "description": "Run end-to-end static validation plus live JS/Python/TET/declarative self-tests against fixture OHLCV bars (read-only).",
-                    "annotations": ro_ann,
+                    "description": "Run end-to-end static validation plus live JS/Python/TET/declarative self-tests against fixture OHLCV bars (executes plugin code under sdk_root).",
+                    "annotations": {
+                        "readOnlyHint": False,
+                        "destructiveHint": False,
+                        "idempotentHint": True,
+                        "openWorldHint": False,
+                    },
                     "inputSchema": {
                         "type": "object",
                         "properties": {
@@ -1741,33 +1746,28 @@ class TradeLocalSdkMCPServer:
             ]
         }
 
-    def tool_validate_plugin(self, *, plugin_path: str) -> dict[str, Any]:
-        target = Path(str(plugin_path or "").strip())
-        if not str(plugin_path or "").strip():
+    def _resolve_confined_plugin_dir(self, plugin_path: str) -> Path:
+        raw = str(plugin_path or "").strip()
+        if not raw:
             raise ValueError("plugin_path is required.")
-        if not target.is_absolute():
-            candidate = (self.sdk_root / target).resolve()
-            if candidate.exists():
-                target = candidate
-            else:
-                target = target.resolve()
+        root_resolved = self.sdk_root.resolve()
+        candidate = Path(raw)
+        target = candidate.resolve() if candidate.is_absolute() else (root_resolved / candidate).resolve()
+        try:
+            target.relative_to(root_resolved)
+        except ValueError as exc:
+            raise PermissionError(f"Plugin path must remain confined inside sdk_root: {raw}") from exc
         if not target.is_dir():
             raise FileNotFoundError(f"Plugin directory not found: {target.name}")
+        return target
+
+    def tool_validate_plugin(self, *, plugin_path: str) -> dict[str, Any]:
+        target = self._resolve_confined_plugin_dir(plugin_path)
         res = run_validate_plugin(target)
         return {"ok": bool(res["passed"]), **res}
 
     def tool_test_plugin(self, *, plugin_path: str) -> dict[str, Any]:
-        target = Path(str(plugin_path or "").strip())
-        if not str(plugin_path or "").strip():
-            raise ValueError("plugin_path is required.")
-        if not target.is_absolute():
-            candidate = (self.sdk_root / target).resolve()
-            if candidate.exists():
-                target = candidate
-            else:
-                target = target.resolve()
-        if not target.is_dir():
-            raise FileNotFoundError(f"Plugin directory not found: {target.name}")
+        target = self._resolve_confined_plugin_dir(plugin_path)
         res = run_test_plugin(target)
         return {"ok": bool(res["passed"]), **res}
 
