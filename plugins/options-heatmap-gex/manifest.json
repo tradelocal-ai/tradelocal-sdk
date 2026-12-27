@@ -1,0 +1,22 @@
+{
+  "id": "options-heatmap-gex",
+  "name": "Options Heatmap & GEX",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "kind": "plugin",
+  "tier": "code",
+  "runtime": "js",
+  "runs_on": "web_desktop",
+  "slots": ["panel", "indicator"],
+  "dock": "sidebar",
+  "icon": "grid",
+  "entrypoint_ui": "panel.js",
+  "entrypoint_indicator": "indicator.js",
+  "permissions": ["read:chart_bars", "read:options_chain"],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Strike-by-expiration Options Volume, Open Interest, Vol/OI, and Net Gamma Exposure (GEX) heatmap with Call/Put Walls, Zero-Gamma Flip, Max Pain, and 1-click live chart overlays."
+}
