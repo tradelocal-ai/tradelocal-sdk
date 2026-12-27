@@ -632,6 +632,54 @@ export function mount(container, ctx = {}) {
           font-weight: 600;
         }
         .oh-btn-primary:hover { filter: brightness(0.95); background: var(--accent-primary, #E5C983); }
+        .oh-btn:disabled { opacity: 0.4; cursor: not-allowed; pointer-events: none; }
+        .oh-gate-stage {
+          position: relative;
+        }
+        .oh-blurred {
+          filter: blur(5px);
+          opacity: 0.42;
+          pointer-events: none;
+          user-select: none;
+        }
+        .oh-gate-overlay {
+          position: absolute;
+          inset: 0;
+          z-index: 6;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          padding: 24px 16px;
+        }
+        .oh-gate-card {
+          width: 100%;
+          max-width: 440px;
+          background: var(--bg-surface, #111114);
+          border: 1px solid var(--border-hairline, rgba(255,255,255,0.12));
+          border-radius: 8px;
+          padding: 22px 24px;
+          text-align: center;
+        }
+        .oh-gate-title {
+          font-size: 16px;
+          font-weight: 600;
+          letter-spacing: -0.015em;
+          color: var(--text-primary, #F4F4F5);
+          margin: 0 0 8px;
+        }
+        .oh-gate-copy {
+          font-size: 13px;
+          line-height: 1.5;
+          color: var(--text-secondary, #A1A1AA);
+          margin: 0 0 18px;
+        }
+        .oh-gate-actions {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: center;
+          gap: 8px;
+        }
         .oh-ticker-bar {
           display: flex;
           flex-wrap: wrap;
@@ -951,7 +999,9 @@ export function mount(container, ctx = {}) {
     const colSpanPerExp = (showCalls ? 1 : 0) + (showPuts ? 1 : 0);
     const totalCols = 1 + analytics.exps.length * colSpanPerExp;
 
-    const statusDotColor = chain.is_sample
+    const isSample = Boolean(chain.is_sample);
+    const isAirplaneGate = isSample && /airplane mode/i.test(String(chain.delayed_notice || ""));
+    const statusDotColor = isSample
       ? "#A1A1AA"
       : chain.feed_mode === "delayed_15m" || chain.feed_mode === "byo_delayed"
         ? "#E5C983"
@@ -964,9 +1014,13 @@ export function mount(container, ctx = {}) {
           : chain.feed_mode === "offline_import"
             ? "Offline"
             : "";
-    const feedSummary = feedModeSuffix
-      ? `${chain.provider_label || chain.provider || "Options Feed"} · ${feedModeSuffix}`
-      : (chain.provider_label || chain.provider || "Sample Snapshot");
+    const feedSummary = isSample
+      ? isAirplaneGate
+        ? "Airplane Mode on"
+        : "Connect free data"
+      : feedModeSuffix
+        ? `${chain.provider_label || chain.provider || "Options Feed"} · ${feedModeSuffix}`
+        : (chain.provider_label || chain.provider || "Options Feed");
 
     const cwDist =
       analytics.callWall && analytics.spot > 0
@@ -1093,7 +1147,7 @@ export function mount(container, ctx = {}) {
             <input type="file" id="oh-import-file" accept=".csv,.json,text/csv,application/json" style="display:none;" />
             <button type="button" class="oh-btn" id="oh-btn-import">Import CSV/JSON</button>
             <button type="button" class="oh-btn" id="oh-btn-refresh">Refresh</button>
-            <button type="button" class="oh-btn oh-btn-primary" id="oh-btn-pin">Pin levels to chart</button>
+            <button type="button" class="oh-btn oh-btn-primary" id="oh-btn-pin"${isSample ? " disabled" : ""}>Pin levels to chart</button>
           </div>
         </div>
 
@@ -1112,106 +1166,135 @@ export function mount(container, ctx = {}) {
           </div>
         </div>
 
-        <div class="oh-kpis">
-          <div>
-            <div class="oh-kpi-label">Call wall / Put wall</div>
-            <div class="oh-kpi-val">
-              <span class="oh-pos">${esc(analytics.callWall !== null ? fmtStrike(analytics.callWall) : "—")}</span>
-              <span style="color:var(--text-muted,#52525B);margin:0 4px;">/</span>
-              <span class="oh-neg">${esc(analytics.putWall !== null ? fmtStrike(analytics.putWall) : "—")}</span>
-            </div>
-            <div class="oh-kpi-meta">${cwDist || pwDist ? `${cwDist ? `CW ${cwDist}` : ""}${cwDist && pwDist ? " · " : ""}${pwDist ? `PW ${pwDist}` : ""}` : "Top gamma/OI concentration"}</div>
-          </div>
-          <div>
-            <div class="oh-kpi-label">Net gamma exposure</div>
-            <div class="oh-kpi-val ${analytics.totalNetGex >= 0 ? "oh-pos" : "oh-neg"}">${esc(fmtUsdCompact(analytics.totalNetGex))}</div>
-            <div class="oh-kpi-meta">Zero-gamma flip ${esc(analytics.zeroGamma !== null ? fmtSpot(analytics.zeroGamma) : "—")}</div>
-          </div>
-          <div>
-            <div class="oh-kpi-label">Put / Call ratio & Max pain</div>
-            <div class="oh-kpi-val">${esc(analytics.pcRatio > 0 ? analytics.pcRatio.toFixed(2) : "—")} <span class="oh-gold" style="font-size:14px;margin-left:6px;">${esc(analytics.maxPain !== null ? fmtStrike(analytics.maxPain) : "—")}</span></div>
-            <div class="oh-kpi-meta">Top vol magnet ${esc(analytics.topVolumeStrike !== null ? fmtStrike(analytics.topVolumeStrike) : "—")}</div>
-          </div>
-        </div>
-
-        <div class="oh-filters">
-          <div class="oh-filter-group">
-            ${[
-              ["volume", "Volume"],
-              ["oi", "Open interest"],
-              ["gex", "Net GEX"],
-              ["vol_oi", "Vol / OI"],
-            ]
-              .map(([k, lbl]) => `<button type="button" class="oh-tab${state.metric === k ? " active" : ""}" data-oh-metric="${k}">${lbl}</button>`)
-              .join("")}
-          </div>
-          <div class="oh-filter-group">
-            ${[
-              ["next", "Next"],
-              ["1w", "1W"],
-              ["1m", "1M"],
-              ["all", "All"],
-            ]
-              .map(([k, lbl]) => `<button type="button" class="oh-tab${state.horizon === k ? " active" : ""}" data-oh-horizon="${k}">${lbl}</button>`)
-              .join("")}
-          </div>
-          <div class="oh-filter-group">
-            ${[
-              ["both", "Calls & Puts"],
-              ["call", "Calls"],
-              ["put", "Puts"],
-            ]
-              .map(([k, lbl]) => `<button type="button" class="oh-tab${state.side === k ? " active" : ""}" data-oh-side="${k}">${lbl}</button>`)
-              .join("")}
-          </div>
-          <div class="oh-filter-group">
-            ${[
-              ["10", "±10"],
-              ["20", "±20"],
-              ["all", "All"],
-            ]
-              .map(([k, lbl]) => `<button type="button" class="oh-tab${state.window === k ? " active" : ""}" data-oh-window="${k}">${lbl}</button>`)
-              .join("")}
-            <button type="button" class="oh-tab${state.scale === "sqrt" ? " active" : ""}" data-oh-scale="sqrt" style="margin-left:6px;">Sqrt</button>
-            <button type="button" class="oh-tab${state.scale === "linear" ? " active" : ""}" data-oh-scale="linear">Linear</button>
-          </div>
-        </div>
-
-        ${renderInspector(analytics)}
-
-        ${
-          state.error
-            ? `<div class="oh-notice" style="color:var(--neg,#CE6D51);">${esc(state.error)}</div>`
-            : ""
-        }
-
-        <div class="oh-table-scroll">
+        <div class="oh-gate-stage">
           ${
-            analytics.strikes.length && analytics.exps.length
+            isSample
               ? `
-                <table class="oh-table">
-                  <thead>
-                    <tr>
-                      <th class="oh-sticky" rowspan="2">Strike</th>
-                      ${expHeadersTop}
-                    </tr>
-                    <tr>
-                      ${expHeadersSub}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${bodyRowsHtml.join("")}
-                  </tbody>
-                </table>
+                <div class="oh-gate-overlay" id="oh-gate-overlay">
+                  <div class="oh-gate-card">
+                    <h2 class="oh-gate-title">${esc(isAirplaneGate ? "Airplane Mode is on" : `Connect free data for ${chain.symbol}`)}</h2>
+                    <p class="oh-gate-copy">${
+                      isAirplaneGate
+                        ? "Turn off Airplane Mode for live crypto options, connect a free US feed, or import a local CSV/JSON options snapshot."
+                        : `US equity options require a free personal feed key — Alpaca ($0, no deposit), Tradier Sandbox ($0, 15m delayed), or Charles Schwab ($0 with funded account).`
+                    }</p>
+                    <div class="oh-gate-actions">
+                      ${
+                        !isAirplaneGate
+                          ? `<button type="button" class="oh-btn oh-btn-primary" id="oh-gate-connect">Connect free data</button>`
+                          : ""
+                      }
+                      <button type="button" class="oh-btn" id="oh-gate-btc">View live BTC-USD (Free)</button>
+                      <button type="button" class="oh-btn" id="oh-gate-import">Import CSV/JSON</button>
+                    </div>
+                  </div>
+                </div>
               `
-              : `<div class="oh-notice">No contracts match the current filters. Try switching to All strikes or All expirations.</div>`
+              : ""
           }
+          <div class="${isSample ? "oh-blurred" : ""}"${isSample ? ' aria-hidden="true"' : ""}>
+            <div class="oh-kpis">
+              <div>
+                <div class="oh-kpi-label">Call wall / Put wall</div>
+                <div class="oh-kpi-val">
+                  <span class="oh-pos">${esc(analytics.callWall !== null ? fmtStrike(analytics.callWall) : "—")}</span>
+                  <span style="color:var(--text-muted,#52525B);margin:0 4px;">/</span>
+                  <span class="oh-neg">${esc(analytics.putWall !== null ? fmtStrike(analytics.putWall) : "—")}</span>
+                </div>
+                <div class="oh-kpi-meta">${cwDist || pwDist ? `${cwDist ? `CW ${cwDist}` : ""}${cwDist && pwDist ? " · " : ""}${pwDist ? `PW ${pwDist}` : ""}` : "Top gamma/OI concentration"}</div>
+              </div>
+              <div>
+                <div class="oh-kpi-label">Net gamma exposure</div>
+                <div class="oh-kpi-val ${analytics.totalNetGex >= 0 ? "oh-pos" : "oh-neg"}">${esc(fmtUsdCompact(analytics.totalNetGex))}</div>
+                <div class="oh-kpi-meta">Zero-gamma flip ${esc(analytics.zeroGamma !== null ? fmtSpot(analytics.zeroGamma) : "—")}</div>
+              </div>
+              <div>
+                <div class="oh-kpi-label">Put / Call ratio & Max pain</div>
+                <div class="oh-kpi-val">${esc(analytics.pcRatio > 0 ? analytics.pcRatio.toFixed(2) : "—")} <span class="oh-gold" style="font-size:14px;margin-left:6px;">${esc(analytics.maxPain !== null ? fmtStrike(analytics.maxPain) : "—")}</span></div>
+                <div class="oh-kpi-meta">Top vol magnet ${esc(analytics.topVolumeStrike !== null ? fmtStrike(analytics.topVolumeStrike) : "—")}</div>
+              </div>
+            </div>
+
+            <div class="oh-filters">
+              <div class="oh-filter-group">
+                ${[
+                  ["volume", "Volume"],
+                  ["oi", "Open interest"],
+                  ["gex", "Net GEX"],
+                  ["vol_oi", "Vol / OI"],
+                ]
+                  .map(([k, lbl]) => `<button type="button" class="oh-tab${state.metric === k ? " active" : ""}" data-oh-metric="${k}">${lbl}</button>`)
+                  .join("")}
+              </div>
+              <div class="oh-filter-group">
+                ${[
+                  ["next", "Next"],
+                  ["1w", "1W"],
+                  ["1m", "1M"],
+                  ["all", "All"],
+                ]
+                  .map(([k, lbl]) => `<button type="button" class="oh-tab${state.horizon === k ? " active" : ""}" data-oh-horizon="${k}">${lbl}</button>`)
+                  .join("")}
+              </div>
+              <div class="oh-filter-group">
+                ${[
+                  ["both", "Calls & Puts"],
+                  ["call", "Calls"],
+                  ["put", "Puts"],
+                ]
+                  .map(([k, lbl]) => `<button type="button" class="oh-tab${state.side === k ? " active" : ""}" data-oh-side="${k}">${lbl}</button>`)
+                  .join("")}
+              </div>
+              <div class="oh-filter-group">
+                ${[
+                  ["10", "±10"],
+                  ["20", "±20"],
+                  ["all", "All"],
+                ]
+                  .map(([k, lbl]) => `<button type="button" class="oh-tab${state.window === k ? " active" : ""}" data-oh-window="${k}">${lbl}</button>`)
+                  .join("")}
+                <button type="button" class="oh-tab${state.scale === "sqrt" ? " active" : ""}" data-oh-scale="sqrt" style="margin-left:6px;">Sqrt</button>
+                <button type="button" class="oh-tab${state.scale === "linear" ? " active" : ""}" data-oh-scale="linear">Linear</button>
+              </div>
+            </div>
+
+            ${renderInspector(analytics)}
+
+            ${
+              state.error
+                ? `<div class="oh-notice" style="color:var(--neg,#CE6D51);">${esc(state.error)}</div>`
+                : ""
+            }
+
+            <div class="oh-table-scroll">
+              ${
+                analytics.strikes.length && analytics.exps.length
+                  ? `
+                    <table class="oh-table">
+                      <thead>
+                        <tr>
+                          <th class="oh-sticky" rowspan="2">Strike</th>
+                          ${expHeadersTop}
+                        </tr>
+                        <tr>
+                          ${expHeadersSub}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${bodyRowsHtml.join("")}
+                      </tbody>
+                    </table>
+                  `
+                  : `<div class="oh-notice">No contracts match the current filters. Try switching to All strikes or All expirations.</div>`
+              }
+            </div>
+
+            ${renderExpChart(analytics)}
+          </div>
         </div>
 
-        ${renderExpChart(analytics)}
-
         ${
-          chain.delayed_notice
+          !isSample && chain.delayed_notice
             ? `<div class="oh-notice">${esc(chain.delayed_notice)}</div>`
             : ""
         }
@@ -1289,6 +1372,22 @@ export function mount(container, ctx = {}) {
     const fileInput = container.querySelector("#oh-import-file");
     on(container.querySelector("#oh-btn-import"), "click", () => {
       if (fileInput) fileInput.click();
+    });
+    on(container.querySelector("#oh-gate-import"), "click", () => {
+      if (fileInput) fileInput.click();
+    });
+    on(container.querySelector("#oh-gate-connect"), "click", async () => {
+      if (typeof ctx.openConnections === "function") {
+        await ctx.openConnections();
+      } else if (typeof ctx.showToast === "function") {
+        ctx.showToast("Open Plugins -> Connections -> Market Data to connect Alpaca, Tradier, or Schwab.");
+      }
+    });
+    on(container.querySelector("#oh-gate-btc"), "click", () => {
+      state.symbol = "BTC-USD";
+      state.provider = "auto";
+      state.selectedKey = "";
+      loadChain();
     });
     on(fileInput, "change", () => {
       const file = fileInput?.files?.[0];
@@ -1419,6 +1518,7 @@ export function mount(container, ctx = {}) {
   }
 
   let offSymbol = null;
+  let offProviders = null;
   if (typeof ctx.onEvent === "function") {
     offSymbol = ctx.onEvent("symbol:changed", (detail) => {
       if (detail?.symbol) {
@@ -1429,6 +1529,9 @@ export function mount(container, ctx = {}) {
           loadChain();
         }
       }
+    });
+    offProviders = ctx.onEvent("providers:updated", () => {
+      loadChain();
     });
   }
 
@@ -1443,6 +1546,13 @@ export function mount(container, ctx = {}) {
     if (typeof offSymbol === "function") {
       try {
         offSymbol();
+      } catch {
+        /* ignore */
+      }
+    }
+    if (typeof offProviders === "function") {
+      try {
+        offProviders();
       } catch {
         /* ignore */
       }
