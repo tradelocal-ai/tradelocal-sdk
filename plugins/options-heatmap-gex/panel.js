@@ -100,6 +100,371 @@ function bsGamma(spot, strike, expIso, iv) {
   return pdf / (spot * sigma * st);
 }
 
+const BASIS_CASH_SPECS = {
+  SPY: { cashSymbol: "SPY", futuresSymbol: "ES1!", nominalScale: 10.0, targets: ["ES1!", "ES", "ES=F", "MES", "MES1!", "SP500"] },
+  SPX: { cashSymbol: "SPX", futuresSymbol: "ES1!", nominalScale: 1.0, targets: ["ES1!", "ES", "ES=F", "MES", "MES1!", "SP500"] },
+  SPXW: { cashSymbol: "SPX", futuresSymbol: "ES1!", nominalScale: 1.0, targets: ["ES1!", "ES", "ES=F", "MES", "MES1!", "SP500"] },
+  QQQ: { cashSymbol: "QQQ", futuresSymbol: "NQ1!", nominalScale: 40.0, targets: ["NQ1!", "NQ", "NQ=F", "MNQ", "MNQ1!", "XYZ100"] },
+  NDX: { cashSymbol: "NDX", futuresSymbol: "NQ1!", nominalScale: 1.0, targets: ["NQ1!", "NQ", "NQ=F", "MNQ", "MNQ1!", "XYZ100"] },
+};
+
+const BASIS_FUTURES_MAP = {
+  ES: { group: "ES", futuresSymbol: "ES1!", targets: ["ES1!", "ES", "ES=F", "MES", "MES1!", "SP500"] },
+  "ES1!": { group: "ES", futuresSymbol: "ES1!", targets: ["ES1!", "ES", "ES=F", "MES", "MES1!", "SP500"] },
+  "ES=F": { group: "ES", futuresSymbol: "ES1!", targets: ["ES1!", "ES", "ES=F", "MES", "MES1!", "SP500"] },
+  MES: { group: "ES", futuresSymbol: "MES1!", targets: ["ES1!", "ES", "ES=F", "MES", "MES1!", "SP500"] },
+  "MES1!": { group: "ES", futuresSymbol: "MES1!", targets: ["ES1!", "ES", "ES=F", "MES", "MES1!", "SP500"] },
+  SP500: { group: "ES", futuresSymbol: "SP500", targets: ["ES1!", "ES", "ES=F", "MES", "MES1!", "SP500"] },
+  NQ: { group: "NQ", futuresSymbol: "NQ1!", targets: ["NQ1!", "NQ", "NQ=F", "MNQ", "MNQ1!", "XYZ100"] },
+  "NQ1!": { group: "NQ", futuresSymbol: "NQ1!", targets: ["NQ1!", "NQ", "NQ=F", "MNQ", "MNQ1!", "XYZ100"] },
+  "NQ=F": { group: "NQ", futuresSymbol: "NQ1!", targets: ["NQ1!", "NQ", "NQ=F", "MNQ", "MNQ1!", "XYZ100"] },
+  MNQ: { group: "NQ", futuresSymbol: "MNQ1!", targets: ["NQ1!", "NQ", "NQ=F", "MNQ", "MNQ1!", "XYZ100"] },
+  "MNQ1!": { group: "NQ", futuresSymbol: "MNQ1!", targets: ["NQ1!", "NQ", "NQ=F", "MNQ", "MNQ1!", "XYZ100"] },
+  XYZ100: { group: "NQ", futuresSymbol: "XYZ100", targets: ["NQ1!", "NQ", "NQ=F", "MNQ", "MNQ1!", "XYZ100"] },
+};
+
+export function resolveBasisConfig(rawSymbol, spot = 0) {
+  const sym = normSymbol(rawSymbol);
+  const spotNum = Number(spot) || 0;
+  if (BASIS_FUTURES_MAP[sym]) {
+    const f = BASIS_FUTURES_MAP[sym];
+    const cashSymbol =
+      f.group === "ES"
+        ? spotNum > 2500
+          ? "SPX"
+          : "SPY"
+        : spotNum > 3000
+          ? "NDX"
+          : "QQQ";
+    return {
+      supported: true,
+      isFuturesInput: true,
+      cashSymbol,
+      futuresSymbol: f.futuresSymbol,
+      nominalScale: BASIS_CASH_SPECS[cashSymbol].nominalScale,
+      targets: f.targets,
+    };
+  }
+  if (BASIS_CASH_SPECS[sym]) {
+    const c = BASIS_CASH_SPECS[sym];
+    return {
+      supported: true,
+      isFuturesInput: false,
+      cashSymbol: c.cashSymbol,
+      futuresSymbol: c.futuresSymbol,
+      nominalScale: c.nominalScale,
+      targets: c.targets,
+    };
+  }
+  return {
+    supported: false,
+    isFuturesInput: false,
+    cashSymbol: sym,
+    futuresSymbol: "",
+    nominalScale: 1.0,
+    targets: [],
+  };
+}
+
+function normIvDecimal(raw) {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return n > 3.0 ? n / 100 : n;
+}
+
+function dteDaysFromExp(expIso) {
+  const ms = Date.parse(`${expIso}T20:00:00Z`);
+  if (!Number.isFinite(ms)) return 7;
+  return Math.max(0.25, (ms - Date.now()) / 86400000);
+}
+
+function round4(v) {
+  return Number(Number(v).toFixed(4));
+}
+
+export function mapLevelCashToFutures(cashLevel, basis) {
+  const lv = Number(cashLevel);
+  if (!Number.isFinite(lv) || lv <= 0) return null;
+  if (!basis || !basis.supported) return lv;
+  const scale = Number(basis.scale_factor || 1);
+  const spread = Number(basis.basis_spread || 0);
+  return Number((lv * scale + spread).toFixed(2));
+}
+
+export function computeOptionsAnalytics(
+  contracts,
+  spot,
+  symbol = "SPY",
+  futuresSpot = null,
+  manualOffset = 0,
+  selectedExp = null
+) {
+  const list = Array.isArray(contracts) ? contracts : [];
+  const validStrikes = list.map((c) => Number(c?.strike)).filter((k) => Number.isFinite(k) && k > 0).sort((a, b) => a - b);
+  const refSpot =
+    Number.isFinite(Number(spot)) && Number(spot) > 0
+      ? Number(spot)
+      : validStrikes.length
+        ? validStrikes[Math.floor(validStrikes.length / 2)]
+        : 0;
+
+  const exps = Array.from(new Set(list.map((c) => String(c?.expiration || "").slice(0, 10)).filter(Boolean))).sort();
+  const expDteMap = new Map();
+  for (const exp of exps) {
+    expDteMap.set(exp, dteDaysFromExp(exp));
+  }
+
+  let activeExp = "";
+  if (selectedExp && exps.includes(selectedExp)) {
+    activeExp = selectedExp;
+  } else {
+    activeExp = exps.find((e) => (expDteMap.get(e) || 0) >= 1) || exps[0] || "";
+  }
+
+  const sideOf = (c) => (String(c?.side ?? c?.type ?? "call").toLowerCase().startsWith("p") ? "put" : "call");
+
+  // 1. IV Term Structure & Expected Move across expirations
+  const iv_term_structure = [];
+  for (const exp of exps) {
+    const dte = expDteMap.get(exp) || 7;
+    const expContracts = list.filter((c) => String(c?.expiration || "").slice(0, 10) === exp && Number(c?.strike) > 0);
+    const withIv = expContracts
+      .map((c) => ({ c, iv: normIvDecimal(c.iv), dist: Math.abs(Number(c.strike) - refSpot) }))
+      .filter((x) => x.iv !== null && x.iv > 0)
+      .sort((a, b) => a.dist - b.dist)
+      .slice(0, 4);
+
+    let atmIv = 0;
+    if (withIv.length && refSpot > 0) {
+      const floorDist = Math.max(refSpot * 0.001, 1e-6);
+      let wSum = 0;
+      let ivSum = 0;
+      for (const item of withIv) {
+        const w = 1 / Math.max(item.dist, floorDist);
+        wSum += w;
+        ivSum += w * item.iv;
+      }
+      atmIv = wSum > 0 ? ivSum / wSum : 0;
+    }
+
+    // Nearest ATM straddle mid (including single-leg fallback 2 * mid)
+    let straddleMid = 0;
+    if (expContracts.length && refSpot > 0) {
+      const midOf = (row) => {
+        if (!row) return 0;
+        const b = Number(row.bid);
+        const a = Number(row.ask);
+        if (Number.isFinite(b) && Number.isFinite(a) && b > 0 && a > 0) return (b + a) / 2;
+        const l = Number(row.last);
+        return Number.isFinite(l) && l > 0 ? l : 0;
+      };
+      const byStrikeExp = new Map();
+      for (const c of expContracts) {
+        const mid = midOf(c);
+        if (mid <= 0) continue;
+        const k = Number(c.strike);
+        const rec = byStrikeExp.get(k) || {};
+        rec[sideOf(c)] = mid;
+        byStrikeExp.set(k, rec);
+      }
+      if (byStrikeExp.size > 0) {
+        let bestK = -1;
+        let bestDist = Infinity;
+        let bestBoth = false;
+        for (const [k, pair] of byStrikeExp.entries()) {
+          const d = Math.abs(k - refSpot);
+          const hasBoth = pair.call !== undefined && pair.put !== undefined;
+          if (d < bestDist || (Math.abs(d - bestDist) < 1e-9 && hasBoth && !bestBoth)) {
+            bestK = k;
+            bestDist = d;
+            bestBoth = hasBoth;
+          }
+        }
+        const pair = byStrikeExp.get(bestK);
+        if (pair) {
+          if (pair.call !== undefined && pair.put !== undefined) straddleMid = pair.call + pair.put;
+          else if (pair.call !== undefined) straddleMid = pair.call * 2;
+          else if (pair.put !== undefined) straddleMid = pair.put * 2;
+        }
+      }
+    }
+
+    const moveUsd =
+      atmIv > 0 && refSpot > 0
+        ? refSpot * atmIv * Math.sqrt(dte / 365.25)
+        : straddleMid > 0
+          ? 0.85 * straddleMid
+          : 0;
+    const movePct = refSpot > 0 ? (moveUsd / refSpot) * 100 : 0;
+    const upper = refSpot + moveUsd;
+    const lower = Math.max(0, refSpot - moveUsd);
+
+    iv_term_structure.push({
+      expiration: exp,
+      dte: Number(dte.toFixed(2)),
+      atm_iv: round4(atmIv),
+      expected_move_usd: round4(moveUsd),
+      expected_move_pct: Number(movePct.toFixed(2)),
+      upper_1sigma: round4(upper),
+      lower_1sigma: round4(lower),
+      straddle_mid: round4(straddleMid),
+    });
+  }
+
+  // 2. IV Smile for activeExp
+  const smileMap = new Map();
+  let bestPut25 = null;
+  let bestPut25Diff = Infinity;
+  let bestCall25 = null;
+  let bestCall25Diff = Infinity;
+
+  if (activeExp) {
+    const loBound = refSpot > 0 ? refSpot * 0.65 : 0;
+    const hiBound = refSpot > 0 ? refSpot * 1.35 : Infinity;
+    for (const c of list) {
+      if (String(c?.expiration || "").slice(0, 10) !== activeExp) continue;
+      const k = Number(c?.strike);
+      if (!Number.isFinite(k) || k <= 0 || k < loBound || k > hiBound) continue;
+      const iv = normIvDecimal(c.iv);
+      if (iv === null) continue;
+      const isPut = sideOf(c) === "put";
+      if (!smileMap.has(k)) {
+        smileMap.set(k, {
+          strike: k,
+          moneyness_pct: refSpot > 0 ? Number((((k - refSpot) / refSpot) * 100).toFixed(2)) : 0,
+          call_iv: null,
+          put_iv: null,
+          mid_iv: null,
+        });
+      }
+      const entry = smileMap.get(k);
+      if (isPut) entry.put_iv = round4(iv);
+      else entry.call_iv = round4(iv);
+
+      const delta = Number(c.delta);
+      if (Number.isFinite(delta) && delta !== 0) {
+        if (isPut) {
+          const dDiff = Math.abs(delta - -0.25);
+          if (dDiff < bestPut25Diff) {
+            bestPut25Diff = dDiff;
+            bestPut25 = iv;
+          }
+        } else {
+          const dDiff = Math.abs(delta - 0.25);
+          if (dDiff < bestCall25Diff) {
+            bestCall25Diff = dDiff;
+            bestCall25 = iv;
+          }
+        }
+      }
+    }
+  }
+
+  const iv_smile = Array.from(smileMap.values())
+    .sort((a, b) => a.strike - b.strike)
+    .map((row) => {
+      const vals = [row.call_iv, row.put_iv].filter((v) => v !== null);
+      const mid = vals.length ? vals.reduce((acc, v) => acc + v, 0) / vals.length : null;
+      return {
+        ...row,
+        mid_iv: mid !== null ? round4(mid) : null,
+      };
+    });
+
+  // Fallback 25D skew via ~95% / ~105% moneyness if deltas were absent
+  if ((bestPut25 === null || bestCall25 === null) && iv_smile.length >= 3 && refSpot > 0) {
+    let nearPut = null;
+    let nearPutDist = Infinity;
+    let nearCall = null;
+    let nearCallDist = Infinity;
+    for (const row of iv_smile) {
+      if (row.put_iv !== null) {
+        const d = Math.abs(row.moneyness_pct - -5);
+        if (d < nearPutDist) {
+          nearPutDist = d;
+          nearPut = row.put_iv;
+        }
+      }
+      if (row.call_iv !== null) {
+        const d = Math.abs(row.moneyness_pct - 5);
+        if (d < nearCallDist) {
+          nearCallDist = d;
+          nearCall = row.call_iv;
+        }
+      }
+    }
+    if (bestPut25 === null) bestPut25 = nearPut;
+    if (bestCall25 === null) bestCall25 = nearCall;
+  }
+
+  const skew_25d_pct =
+    bestPut25 !== null && bestCall25 !== null ? Number(((bestPut25 - bestCall25) * 100).toFixed(2)) : null;
+
+  // 3. Expected Move summary for activeExp
+  const activeTerm = iv_term_structure.find((t) => t.expiration === activeExp) || iv_term_structure[0] || null;
+  const expected_move = activeTerm
+    ? {
+        expiration: activeTerm.expiration,
+        dte: activeTerm.dte,
+        spot: round4(refSpot),
+        atm_iv: activeTerm.atm_iv,
+        move_usd: activeTerm.expected_move_usd,
+        move_pct: activeTerm.expected_move_pct,
+        upper_1sigma: activeTerm.upper_1sigma,
+        lower_1sigma: activeTerm.lower_1sigma,
+        straddle_mid: activeTerm.straddle_mid,
+      }
+    : null;
+
+  // 4. Basis Mapping (SPX/SPY -> ES1!, NDX/QQQ -> NQ1!)
+  const cfg = resolveBasisConfig(symbol, refSpot);
+  const manualNum = Number.isFinite(Number(manualOffset)) ? Number(manualOffset) : 0;
+  const futNum = Number.isFinite(Number(futuresSpot)) && Number(futuresSpot) > 0 ? Number(futuresSpot) : null;
+  let basis_mapping = {
+    supported: false,
+    cash_symbol: cfg.cashSymbol,
+    futures_symbol: cfg.futuresSymbol || null,
+    scale_factor: 1.0,
+    cash_spot: round4(refSpot),
+    futures_spot: futNum !== null ? round4(futNum) : null,
+    basis_spread: round4(manualNum),
+    effective_ratio: 1.0,
+    manual_basis_offset: round4(manualNum),
+    targets: [],
+  };
+  if (cfg.supported) {
+    const scale = cfg.nominalScale;
+    let spread = manualNum;
+    let effRatio = scale;
+    if (futNum !== null && refSpot > 0) {
+      spread = futNum - refSpot * scale + manualNum;
+      effRatio = (futNum + manualNum) / refSpot;
+    }
+    basis_mapping = {
+      supported: true,
+      cash_symbol: cfg.cashSymbol,
+      futures_symbol: cfg.futuresSymbol,
+      scale_factor: Number(scale.toFixed(6)),
+      cash_spot: round4(refSpot),
+      futures_spot: futNum !== null ? round4(futNum) : null,
+      basis_spread: round4(spread),
+      effective_ratio: Number(effRatio.toFixed(6)),
+      manual_basis_offset: round4(manualNum),
+      targets: cfg.targets,
+    };
+  }
+
+  return {
+    active_expiration: activeExp,
+    skew_25d_pct,
+    iv_smile,
+    iv_term_structure,
+    expected_move,
+    basis_mapping,
+  };
+}
+
 function buildFallbackOfflineChain(symbol = "SPY") {
   const sym = normSymbol(symbol);
   const isCrypto = sym === "BTC-USD" || sym === "ETH-USD" || sym === "SOL-USD";
@@ -124,20 +489,29 @@ function buildFallbackOfflineChain(symbol = "SPY") {
       const scale = isCrypto ? 100 : 38000;
       const cw = i === 5 ? 2.6 : i === 0 ? 1.6 : 1;
       const pw = i === -5 ? 2.4 : i === -1 ? 1.5 : 1;
-      const iv = isCrypto ? 0.58 : 0.16;
-      const g = bsGamma(spot, k, expIso, iv);
+      const baseIv = isCrypto ? 0.58 : 0.16;
+      const termMult = 0.94 + 0.028 * ei;
+      const smileBump = 0.022 * Math.abs(i);
+      const callIv = Number(Math.max(0.06, baseIv * termMult * (1 + smileBump - (i > 0 ? 0.012 : 0))).toFixed(4));
+      const putIv = Number(Math.max(0.06, baseIv * termMult * (1 + smileBump + (i < 0 ? 0.032 : 0.008))).toFixed(4));
+      const g = bsGamma(spot, k, expIso, (callIv + putIv) / 2);
+      const tYr = Math.max(1 / 3650, (ei + 1) * 3 / 365.25);
+      const cTime = spot * callIv * Math.sqrt(tYr) * 0.4 * Math.exp(-0.5 * (i / 5) ** 2);
+      const pTime = spot * putIv * Math.sqrt(tYr) * 0.4 * Math.exp(-0.5 * (i / 5) ** 2);
+      const cMid = Math.max(0.05, Number((Math.max(0, spot - k) + cTime).toFixed(2)));
+      const pMid = Math.max(0.05, Number((Math.max(0, k - spot) + pTime).toFixed(2)));
       contracts.push({
         expiration: expIso,
         strike: k,
         side: "call",
         volume: Math.round(scale * decay * (0.2 + bell) * cw),
         open_interest: Math.round(scale * 0.95 * (0.25 + bell) * cw),
-        iv,
-        delta: Number((0.5 * (1 + erfApprox(((spot - k) / (spot * iv * 0.35)) / Math.SQRT2))).toFixed(4)),
+        iv: callIv,
+        delta: Number((0.5 * (1 + erfApprox(((spot - k) / (spot * callIv * 0.35)) / Math.SQRT2))).toFixed(4)),
         gamma: Number(g.toFixed(8)),
-        bid: 1.5,
-        ask: 1.6,
-        last: 1.55,
+        bid: Number(Math.max(0.01, cMid * 0.97).toFixed(2)),
+        ask: Number((cMid * 1.03).toFixed(2)),
+        last: cMid,
       });
       contracts.push({
         expiration: expIso,
@@ -145,12 +519,12 @@ function buildFallbackOfflineChain(symbol = "SPY") {
         side: "put",
         volume: Math.round(scale * decay * (0.2 + bell) * pw),
         open_interest: Math.round(scale * 0.88 * (0.25 + bell) * pw),
-        iv,
-        delta: Number((0.5 * (1 + erfApprox(((spot - k) / (spot * iv * 0.35)) / Math.SQRT2)) - 1).toFixed(4)),
+        iv: putIv,
+        delta: Number((0.5 * (1 + erfApprox(((spot - k) / (spot * putIv * 0.35)) / Math.SQRT2)) - 1).toFixed(4)),
         gamma: Number(g.toFixed(8)),
-        bid: 1.4,
-        ask: 1.5,
-        last: 1.45,
+        bid: Number(Math.max(0.01, pMid * 0.97).toFixed(2)),
+        ask: Number((pMid * 1.03).toFixed(2)),
+        last: pMid,
       });
     }
   }
@@ -502,6 +876,14 @@ function computeChainAnalytics(chain, filters) {
 
   const pcRatioVol = totalCallVol > 0 ? totalPutVol / totalCallVol : 0;
   const pcRatioOi = totalCallOi > 0 ? totalPutOi / totalCallOi : 0;
+  const optionsAnalytics = computeOptionsAnalytics(
+    contracts,
+    spot,
+    chain?.symbol || filters.symbol || "SPY",
+    filters.futuresSpot ?? null,
+    filters.manualBasisOffset ?? 0,
+    filters.selectedExp || null
+  );
 
   return {
     spot,
@@ -524,6 +906,7 @@ function computeChainAnalytics(chain, filters) {
     maxCallVal: maxCallVal || 1,
     maxPutVal: maxPutVal || 1,
     maxAbsGex: maxAbsGex || 1,
+    optionsAnalytics,
   };
 }
 
@@ -554,19 +937,30 @@ export function mount(container, ctx = {}) {
   let loadSeq = 0;
 
   const activeChartSym = typeof ctx.getSymbol === "function" ? ctx.getSymbol() : "BTC-USD";
-  const initialSym = normSymbol(activeChartSym);
+  const initialChartSym = normSymbol(activeChartSym);
+  const initBasisCfg = resolveBasisConfig(initialChartSym);
+  const initialChainSym = initBasisCfg.isFuturesInput ? initBasisCfg.cashSymbol : (initialChartSym || "BTC-USD");
 
   const state = {
-    symbol: initialSym || "BTC-USD",
+    chartSymbol: initialChartSym || "BTC-USD",
+    symbol: initialChainSym,
     provider: "auto",
+    viewMode: "heatmap", // "heatmap" | "smile" | "term"
+    selectedExp: "",
     metric: "volume", // "volume" | "oi" | "gex" | "vol_oi"
     horizon: "1m", // "next" | "1w" | "1m" | "all"
     side: "both", // "both" | "call" | "put"
     window: "10", // "10" | "20" | "all"
     scale: "sqrt", // "sqrt" | "linear"
+    basisMappingEnabled: initBasisCfg.isFuturesInput,
+    futuresTarget: initBasisCfg.supported ? initBasisCfg.futuresSymbol : "ES1!",
+    futuresSpot: null,
+    manualBasisOffset: 0,
+    smileHoverIdx: null,
+    termHoverIdx: null,
     loading: false,
     error: "",
-    chain: buildFallbackOfflineChain(initialSym || "BTC-USD"),
+    chain: buildFallbackOfflineChain(initialChainSym),
     selectedKey: "",
   };
 
@@ -579,6 +973,8 @@ export function mount(container, ctx = {}) {
           background: var(--bg-canvas, #09090B);
           padding: 20px 24px 28px;
           min-height: 100%;
+          max-width: 100%;
+          overflow-x: hidden;
           box-sizing: border-box;
         }
         .oh-head {
@@ -588,13 +984,14 @@ export function mount(container, ctx = {}) {
           justify-content: space-between;
           gap: 12px;
           padding-bottom: 14px;
-          border-bottom: 1px solid var(--border-hairline, rgba(255,255,255,0.08));
+          border-bottom: 1px solid var(--border-hairline, rgba(148,163,184,0.16));
         }
         .oh-title-row {
           display: flex;
           align-items: baseline;
           gap: 12px;
           flex-wrap: wrap;
+          min-width: 0;
         }
         .oh-title {
           font-size: 18px;
@@ -618,20 +1015,20 @@ export function mount(container, ctx = {}) {
           font-weight: 500;
           padding: 6px 11px;
           border-radius: 6px;
-          border: 1px solid var(--border-hairline, rgba(255,255,255,0.1));
+          border: 1px solid var(--border-hairline, rgba(148,163,184,0.20));
           background: transparent;
           color: var(--text-primary, #F4F4F5);
           cursor: pointer;
           transition: background 120ms ease;
         }
-        .oh-btn:hover { background: var(--bg-hover, rgba(255,255,255,0.06)); }
+        .oh-btn:hover { background: var(--bg-hover, rgba(148,163,184,0.10)); }
         .oh-btn-primary {
-          background: var(--accent-primary, #E5C983);
+          background: var(--accent, var(--accent-primary, #E5C983));
           color: var(--accent-primary-ink, #09090B);
           border-color: transparent;
           font-weight: 600;
         }
-        .oh-btn-primary:hover { filter: brightness(0.95); background: var(--accent-primary, #E5C983); }
+        .oh-btn-primary:hover { filter: brightness(0.95); background: var(--accent, var(--accent-primary, #E5C983)); }
         .oh-btn:disabled { opacity: 0.4; cursor: not-allowed; pointer-events: none; }
         .oh-gate-stage {
           position: relative;
@@ -655,7 +1052,7 @@ export function mount(container, ctx = {}) {
           width: 100%;
           max-width: 440px;
           background: var(--bg-surface, #111114);
-          border: 1px solid var(--border-hairline, rgba(255,255,255,0.12));
+          border: 1px solid var(--border-hairline, rgba(148,163,184,0.20));
           border-radius: 8px;
           padding: 22px 24px;
           text-align: center;
@@ -687,12 +1084,28 @@ export function mount(container, ctx = {}) {
           justify-content: space-between;
           gap: 10px;
           padding: 12px 0;
-          border-bottom: 1px solid var(--border-hairline, rgba(255,255,255,0.08));
+          border-bottom: 1px solid var(--border-hairline, rgba(148,163,184,0.16));
         }
         .oh-tickers {
           display: flex;
           align-items: center;
           gap: 4px;
+          flex-wrap: wrap;
+          min-width: 0;
+        }
+        .oh-subview-bar {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          padding: 8px 0 0;
+          border-bottom: 1px solid var(--border-hairline, rgba(148,163,184,0.16));
+        }
+        .oh-subview-tabs {
+          display: flex;
+          align-items: center;
+          gap: 16px;
           flex-wrap: wrap;
         }
         .oh-tab {
@@ -706,10 +1119,38 @@ export function mount(container, ctx = {}) {
           color: var(--text-secondary, #A1A1AA);
           cursor: pointer;
         }
-        .oh-tab:hover { color: var(--text-primary, #F4F4F5); background: var(--bg-hover, rgba(255,255,255,0.04)); border-radius: 4px 4px 0 0; }
+        .oh-tab:hover { color: var(--text-primary, #F4F4F5); background: var(--bg-hover, rgba(148,163,184,0.08)); border-radius: 4px 4px 0 0; }
         .oh-tab.active {
           color: var(--text-primary, #F4F4F5);
-          border-bottom-color: var(--accent-primary, #E5C983);
+          border-bottom-color: var(--accent, var(--accent-primary, #E5C983));
+        }
+        .oh-basis-bar {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px 16px;
+          padding: 10px 0;
+          border-bottom: 1px solid var(--border-hairline, rgba(148,163,184,0.16));
+          font-size: 12px;
+        }
+        .oh-basis-readout {
+          font-family: var(--font-mono, ui-monospace, monospace);
+          font-variant-numeric: tabular-nums;
+          color: var(--text-primary, #F4F4F5);
+        }
+        .oh-basis-controls {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          flex-wrap: wrap;
+        }
+        .oh-basis-label {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          color: var(--text-secondary, #A1A1AA);
+          font-size: 11px;
         }
         .oh-input {
           font-family: var(--font-mono, ui-monospace, monospace);
@@ -717,28 +1158,36 @@ export function mount(container, ctx = {}) {
           width: 96px;
           padding: 5px 8px;
           border-radius: 6px;
-          border: 1px solid var(--border-hairline, rgba(255,255,255,0.1));
+          border: 1px solid var(--border-hairline, rgba(148,163,184,0.22));
           background: transparent;
           color: var(--text-primary, #F4F4F5);
           text-transform: uppercase;
+        }
+        .oh-input-num {
+          width: 78px;
+          text-transform: none;
+          font-variant-numeric: tabular-nums;
         }
         .oh-select {
           font-family: inherit;
           font-size: 12px;
           padding: 5px 8px;
           border-radius: 6px;
-          border: 1px solid var(--border-hairline, rgba(255,255,255,0.1));
+          border: 1px solid var(--border-hairline, rgba(148,163,184,0.22));
           background: var(--bg-canvas, #09090B);
           color: var(--text-primary, #F4F4F5);
         }
         .oh-kpis {
           display: grid;
-          grid-template-columns: repeat(3, minmax(0, 1fr));
+          grid-template-columns: repeat(4, minmax(0, 1fr));
           gap: 16px;
           padding: 16px 0;
-          border-bottom: 1px solid var(--border-hairline, rgba(255,255,255,0.08));
+          border-bottom: 1px solid var(--border-hairline, rgba(148,163,184,0.16));
         }
-        @media (max-width: 720px) {
+        @media (max-width: 960px) {
+          .oh-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+        }
+        @media (max-width: 640px) {
           .oh-wrap { padding: 14px 12px 24px; }
           .oh-kpis { grid-template-columns: 1fr; gap: 10px; }
         }
@@ -768,7 +1217,7 @@ export function mount(container, ctx = {}) {
           justify-content: space-between;
           gap: 10px 18px;
           padding: 10px 0;
-          border-bottom: 1px solid var(--border-hairline, rgba(255,255,255,0.08));
+          border-bottom: 1px solid var(--border-hairline, rgba(148,163,184,0.16));
         }
         .oh-filter-group {
           display: flex;
@@ -787,12 +1236,13 @@ export function mount(container, ctx = {}) {
           font-variant-numeric: tabular-nums;
           font-size: 11px;
           color: var(--text-secondary, #A1A1AA);
-          border-bottom: 1px solid var(--border-hairline, rgba(255,255,255,0.06));
+          border-bottom: 1px solid var(--border-hairline, rgba(148,163,184,0.12));
         }
         .oh-table-scroll {
+          max-width: 100%;
           overflow-x: auto;
           margin-top: 8px;
-          border-bottom: 1px solid var(--border-hairline, rgba(255,255,255,0.08));
+          border-bottom: 1px solid var(--border-hairline, rgba(148,163,184,0.16));
         }
         .oh-table {
           width: 100%;
@@ -805,7 +1255,7 @@ export function mount(container, ctx = {}) {
           padding: 5px 7px;
           text-align: right;
           white-space: nowrap;
-          border-bottom: 1px solid rgba(255,255,255,0.04);
+          border-bottom: 1px solid var(--border-hairline, rgba(148,163,184,0.08));
         }
         .oh-table thead th {
           color: var(--text-secondary, #A1A1AA);
@@ -814,10 +1264,10 @@ export function mount(container, ctx = {}) {
         }
         .oh-table th.oh-exp-h {
           text-align: center;
-          border-left: 1px solid var(--border-hairline, rgba(255,255,255,0.08));
+          border-left: 1px solid var(--border-hairline, rgba(148,163,184,0.16));
           color: var(--text-primary, #F4F4F5);
         }
-        .oh-table th.oh-sub-c { color: #60A5FA; border-left: 1px solid var(--border-hairline, rgba(255,255,255,0.08)); font-size: 10px; }
+        .oh-table th.oh-sub-c { color: #3B82F6; border-left: 1px solid var(--border-hairline, rgba(148,163,184,0.16)); font-size: 10px; }
         .oh-table th.oh-sub-p { color: #CE6D51; font-size: 10px; }
         .oh-table th.oh-sticky, .oh-table td.oh-sticky {
           position: sticky;
@@ -826,22 +1276,22 @@ export function mount(container, ctx = {}) {
           background: var(--bg-canvas, #09090B);
           text-align: left;
           padding-right: 12px;
-          border-right: 1px solid var(--border-hairline, rgba(255,255,255,0.09));
+          border-right: 1px solid var(--border-hairline, rgba(148,163,184,0.18));
           font-weight: 600;
         }
         .oh-table td.oh-cell {
           cursor: pointer;
-          border-left: 1px solid rgba(255,255,255,0.03);
+          border-left: 1px solid var(--border-hairline, rgba(148,163,184,0.06));
           color: var(--text-primary, #F4F4F5);
         }
         .oh-table td.oh-cell.oh-sep {
-          border-left: 1px solid var(--border-hairline, rgba(255,255,255,0.08));
+          border-left: 1px solid var(--border-hairline, rgba(148,163,184,0.16));
         }
         .oh-table td.oh-cell.oh-empty {
-          color: var(--text-muted, #52525B);
+          color: var(--text-muted, #71717A);
         }
         .oh-table td.oh-cell:hover, .oh-table td.oh-cell.oh-selected {
-          outline: 1px solid var(--accent-primary, #E5C983);
+          outline: 1px solid var(--accent, var(--accent-primary, #E5C983));
           outline-offset: -1px;
         }
         .oh-spot-row td {
@@ -849,7 +1299,7 @@ export function mount(container, ctx = {}) {
           background: rgba(229, 201, 131, 0.12);
           border-top: 1px solid rgba(229, 201, 131, 0.55);
           border-bottom: 1px solid rgba(229, 201, 131, 0.55);
-          color: var(--accent-primary, #E5C983);
+          color: var(--accent, var(--accent-primary, #E5C983));
           text-align: left;
           font-weight: 600;
           font-size: 11px;
@@ -861,12 +1311,14 @@ export function mount(container, ctx = {}) {
         }
         .oh-pos { color: var(--pos, #6AB070); }
         .oh-neg { color: var(--neg, #CE6D51); }
-        .oh-gold { color: var(--accent-primary, #E5C983); }
+        .oh-gold { color: var(--accent, var(--accent-primary, #E5C983)); }
+        .oh-sky { color: #38BDF8; }
         .oh-exp-section {
           padding-top: 18px;
         }
         .oh-exp-head {
           display: flex;
+          flex-wrap: wrap;
           align-items: baseline;
           justify-content: space-between;
           margin-bottom: 10px;
@@ -880,17 +1332,33 @@ export function mount(container, ctx = {}) {
         .oh-legend {
           display: flex;
           align-items: center;
+          flex-wrap: wrap;
           gap: 12px;
           font-size: 11px;
           color: var(--text-secondary, #A1A1AA);
         }
         .oh-dot {
           display: inline-block;
-          width: 7px;
-          height: 7px;
+          width: 6px;
+          height: 6px;
           border-radius: 50%;
           margin-right: 5px;
         }
+        .oh-svg-wrap {
+          width: 100%;
+          max-width: 100%;
+          overflow: hidden;
+          padding: 8px 0;
+        }
+        .oh-svg-wrap svg {
+          display: block;
+          width: 100%;
+          height: auto;
+          max-width: 100%;
+        }
+        .oh-term-row { cursor: pointer; }
+        .oh-term-row:hover { background: var(--bg-hover, rgba(148,163,184,0.08)); }
+        .oh-term-row.active td { color: var(--accent, var(--accent-primary, #E5C983)); font-weight: 600; }
         .oh-notice {
           margin-top: 14px;
           font-size: 12px;
@@ -898,6 +1366,329 @@ export function mount(container, ctx = {}) {
           line-height: 1.5;
         }
       </style>
+    `;
+  }
+
+  function mapValIfBasis(v, oa) {
+    if (v === null || v === undefined || !Number.isFinite(Number(v))) return null;
+    if (state.basisMappingEnabled && oa?.basis_mapping?.supported) {
+      return mapLevelCashToFutures(Number(v), oa.basis_mapping);
+    }
+    return Number(v);
+  }
+
+  function renderBasisBar(oa) {
+    const bm = oa?.basis_mapping;
+    if (!bm || !bm.supported) return "";
+    const spreadTotal = Number(bm.basis_spread || 0);
+    const spreadSign = spreadTotal >= 0 ? "+" : "";
+    const futDisplay =
+      bm.cash_spot > 0
+        ? Number((bm.cash_spot * bm.scale_factor + spreadTotal).toFixed(2))
+        : bm.futures_spot;
+    const toggleLabel = state.basisMappingEnabled
+      ? `Mapped to ${bm.futures_symbol} · Show Cash`
+      : `Map → ${bm.futures_symbol}`;
+
+    return `
+      <div class="oh-basis-bar" id="oh-basis-bar">
+        <div class="oh-basis-readout" id="oh-basis-readout">
+          Cash ${esc(bm.cash_symbol)} ${esc(fmtSpot(bm.cash_spot))} → ${esc(bm.futures_symbol)} ${esc(futDisplay ? fmtSpot(futDisplay) : "—")} · Spread ${esc(`${spreadSign}${spreadTotal.toFixed(2)}`)} (×${esc(bm.scale_factor.toFixed(2))})
+        </div>
+        <div class="oh-basis-controls">
+          <label class="oh-basis-label" for="oh-basis-offset">
+            Manual Spread
+            <input type="number" step="0.25" class="oh-input oh-input-num" id="oh-basis-offset" value="${esc(state.manualBasisOffset)}" aria-label="Manual basis spread offset" />
+          </label>
+          <button type="button" class="oh-btn${state.basisMappingEnabled ? " oh-btn-primary" : ""}" id="oh-btn-basis-toggle">${esc(toggleLabel)}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderSmileView(analytics) {
+    const oa = analytics.optionsAnalytics;
+    const smile = oa.iv_smile || [];
+    const exps = Array.from(new Set((state.chain?.contracts || []).map((c) => c.expiration).filter(Boolean))).sort();
+    const activeExp = oa.active_expiration || exps[0] || "";
+    const skewTxt =
+      oa.skew_25d_pct !== null
+        ? `${oa.skew_25d_pct >= 0 ? "+" : ""}${oa.skew_25d_pct.toFixed(2)}%`
+        : "—";
+
+    const expSelectHtml = exps.length
+      ? `
+        <select class="oh-select" id="oh-smile-exp" aria-label="IV Smile expiration">
+          ${exps.map((e) => `<option value="${esc(e)}"${e === activeExp ? " selected" : ""}>${esc(fmtExpShort(e))} (${esc(e)})</option>`).join("")}
+        </select>
+      `
+      : "";
+
+    if (!smile.length) {
+      return `
+        <div class="oh-exp-section">
+          <div class="oh-exp-head">
+            <div class="oh-exp-title">IV Smile Curve</div>
+            <div class="oh-legend">${expSelectHtml}</div>
+          </div>
+          <div class="oh-notice">No implied volatility quotes available for ${esc(activeExp || state.symbol)}.</div>
+        </div>
+      `;
+    }
+
+    const W = 680;
+    const H = 240;
+    const padL = 44;
+    const padR = 16;
+    const padT = 16;
+    const padB = 30;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const allIvs = smile.flatMap((r) => [r.call_iv, r.put_iv, r.mid_iv].filter((v) => v !== null && v > 0));
+    const minIvRaw = Math.min(...allIvs);
+    const maxIvRaw = Math.max(...allIvs);
+    const spanIv = Math.max(0.02, maxIvRaw - minIvRaw);
+    const yMin = Math.max(0, minIvRaw - spanIv * 0.15);
+    const yMax = maxIvRaw + spanIv * 0.15;
+
+    const minK = smile[0].strike;
+    const maxK = smile[smile.length - 1].strike;
+    const kSpan = Math.max(1e-6, maxK - minK);
+
+    const xOf = (k) => (smile.length === 1 ? padL + plotW / 2 : padL + ((k - minK) / kSpan) * plotW);
+    const yOf = (iv) => padT + plotH * (1 - (iv - yMin) / Math.max(1e-6, yMax - yMin));
+
+    const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+      const ivVal = yMin + f * (yMax - yMin);
+      const y = yOf(ivVal).toFixed(1);
+      return `
+        <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border-hairline, rgba(148,163,184,0.16))" stroke-width="1" />
+        <text x="${padL - 6}" y="${(Number(y) + 3).toFixed(1)}" text-anchor="end" fill="var(--text-secondary, #A1A1AA)" font-size="10" font-family="ui-monospace, monospace">${(ivVal * 100).toFixed(1)}%</text>
+      `;
+    }).join("");
+
+    const spotLine =
+      analytics.spot > 0 && analytics.spot >= minK && analytics.spot <= maxK
+        ? `<line x1="${xOf(analytics.spot).toFixed(1)}" y1="${padT}" x2="${xOf(analytics.spot).toFixed(1)}" y2="${padT + plotH}" stroke="var(--accent, #E5C983)" stroke-width="1" stroke-dasharray="4 3" opacity="0.7" />
+           <text x="${xOf(analytics.spot).toFixed(1)}" y="${padT + 10}" text-anchor="middle" fill="var(--accent, #E5C983)" font-size="9.5" font-family="ui-monospace, monospace">Spot</text>`
+        : "";
+
+    const buildPath = (key) => {
+      const pts = smile
+        .filter((r) => r[key] !== null && r[key] > 0)
+        .map((r) => `${xOf(r.strike).toFixed(1)},${yOf(r[key]).toFixed(1)}`);
+      return pts.length >= 2 ? pts.join(" ") : "";
+    };
+    const callPts = buildPath("call_iv");
+    const putPts = buildPath("put_iv");
+    const midPts = buildPath("mid_iv");
+
+    const xLabelStep = Math.max(1, Math.ceil(smile.length / 6));
+    const xTicks = smile
+      .filter((_, idx) => idx % xLabelStep === 0 || idx === smile.length - 1)
+      .map((r) => {
+        const x = xOf(r.strike).toFixed(1);
+        return `<text x="${x}" y="${H - 8}" text-anchor="middle" fill="var(--text-secondary, #A1A1AA)" font-size="10" font-family="ui-monospace, monospace">${esc(fmtStrike(r.strike))}</text>`;
+      })
+      .join("");
+
+    const hoverRow =
+      state.smileHoverIdx !== null && smile[state.smileHoverIdx]
+        ? smile[state.smileHoverIdx]
+        : smile.reduce((best, r) => (Math.abs(r.moneyness_pct) < Math.abs(best.moneyness_pct) ? r : best), smile[0]);
+
+    const dots = smile
+      .map((r, idx) => {
+        const x = xOf(r.strike).toFixed(1);
+        const yMid = r.mid_iv !== null ? yOf(r.mid_iv).toFixed(1) : null;
+        return `
+          ${yMid !== null ? `<circle cx="${x}" cy="${yMid}" r="3" fill="var(--accent, #E5C983)" />` : ""}
+          <circle cx="${x}" cy="${yMid !== null ? yMid : padT + plotH / 2}" r="11" fill="transparent" data-smile-idx="${idx}" style="cursor:pointer;" />
+        `;
+      })
+      .join("");
+
+    const smileReadoutText = `${fmtStrike(hoverRow.strike)} (${hoverRow.moneyness_pct >= 0 ? "+" : ""}${hoverRow.moneyness_pct.toFixed(1)}%) · Call ${hoverRow.call_iv !== null ? (hoverRow.call_iv * 100).toFixed(1) + "%" : "—"} · Put ${hoverRow.put_iv !== null ? (hoverRow.put_iv * 100).toFixed(1) + "%" : "—"} · Mid ${hoverRow.mid_iv !== null ? (hoverRow.mid_iv * 100).toFixed(1) + "%" : "—"}`;
+
+    return `
+      <div class="oh-exp-section">
+        <div class="oh-exp-head">
+          <div class="oh-exp-title">IV Smile · ${esc(fmtExpShort(activeExp))}</div>
+          <div class="oh-legend">
+            <span><i class="oh-dot" style="background:#3B82F6;"></i>Call IV</span>
+            <span><i class="oh-dot" style="background:#CE6D51;"></i>Put IV</span>
+            <span><i class="oh-dot" style="background:var(--accent, #E5C983);"></i>Mid IV</span>
+            <span>25Δ Put - Call Skew: <strong class="oh-gold">${esc(skewTxt)}</strong></span>
+            ${expSelectHtml}
+          </div>
+        </div>
+        <div class="oh-inspector" id="oh-smile-readout">
+          <span>${esc(smileReadoutText)}</span>
+          <span>${esc(smile.length)} strikes · [${esc(fmtStrike(minK))} – ${esc(fmtStrike(maxK))}]</span>
+        </div>
+        <div class="oh-svg-wrap">
+          <svg id="oh-smile-svg" viewBox="0 0 ${W} ${H}" width="100%" aria-label="Implied Volatility Smile Curve">
+            ${yTicks}
+            ${spotLine}
+            ${callPts ? `<polyline fill="none" stroke="#3B82F6" stroke-width="2" points="${callPts}" />` : ""}
+            ${putPts ? `<polyline fill="none" stroke="#CE6D51" stroke-width="2" points="${putPts}" />` : ""}
+            ${midPts ? `<polyline fill="none" stroke="var(--accent, #E5C983)" stroke-width="1.6" stroke-dasharray="4 3" points="${midPts}" />` : ""}
+            ${xTicks}
+            ${dots}
+          </svg>
+        </div>
+        <div class="oh-table-scroll">
+          <table class="oh-table">
+            <thead>
+              <tr>
+                <th class="oh-sticky">Strike</th>
+                <th>Moneyness</th>
+                <th>Call IV</th>
+                <th>Put IV</th>
+                <th>Mid IV</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${smile
+                .map(
+                  (r) => `
+                <tr>
+                  <td class="oh-sticky">${esc(fmtStrike(r.strike))}</td>
+                  <td>${esc(`${r.moneyness_pct >= 0 ? "+" : ""}${r.moneyness_pct.toFixed(2)}%`)}</td>
+                  <td style="color:#60A5FA;">${esc(r.call_iv !== null ? `${(r.call_iv * 100).toFixed(2)}%` : "—")}</td>
+                  <td class="oh-neg">${esc(r.put_iv !== null ? `${(r.put_iv * 100).toFixed(2)}%` : "—")}</td>
+                  <td class="oh-gold">${esc(r.mid_iv !== null ? `${(r.mid_iv * 100).toFixed(2)}%` : "—")}</td>
+                </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderTermView(analytics) {
+    const oa = analytics.optionsAnalytics;
+    const term = oa.iv_term_structure || [];
+    if (!term.length) {
+      return `<div class="oh-notice">No expiration term structure data available for ${esc(state.symbol)}.</div>`;
+    }
+    const frontIv = term[0]?.atm_iv || 0;
+    const backIv = term[term.length - 1]?.atm_iv || 0;
+    const diffPct = (backIv - frontIv) * 100;
+    const regime =
+      term.length < 2 || Math.abs(diffPct) < 0.25
+        ? { label: "Flat", dot: "#A1A1AA" }
+        : diffPct > 0
+          ? { label: `Contango (+${diffPct.toFixed(1)}%)`, dot: "#6AB070" }
+          : { label: `Backwardation (${diffPct.toFixed(1)}%)`, dot: "#CE6D51" };
+
+    const W = 680;
+    const H = 220;
+    const padL = 44;
+    const padR = 18;
+    const padT = 18;
+    const padB = 30;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const ivVals = term.map((t) => t.atm_iv).filter((v) => v > 0);
+    const minIv = ivVals.length ? Math.min(...ivVals) : 0.1;
+    const maxIv = ivVals.length ? Math.max(...ivVals) : 0.3;
+    const ivSpan = Math.max(0.02, maxIv - minIv);
+    const yMin = Math.max(0, minIv - ivSpan * 0.18);
+    const yMax = maxIv + ivSpan * 0.18;
+
+    const xOf = (idx) => (term.length === 1 ? padL + plotW / 2 : padL + (idx / (term.length - 1)) * plotW);
+    const yOf = (iv) => padT + plotH * (1 - (iv - yMin) / Math.max(1e-6, yMax - yMin));
+
+    const yTicks = [0, 0.25, 0.5, 0.75, 1]
+      .map((f) => {
+        const v = yMin + f * (yMax - yMin);
+        const y = yOf(v).toFixed(1);
+        return `
+          <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border-hairline, rgba(148,163,184,0.16))" stroke-width="1" />
+          <text x="${padL - 6}" y="${(Number(y) + 3).toFixed(1)}" text-anchor="end" fill="var(--text-secondary, #A1A1AA)" font-size="10" font-family="ui-monospace, monospace">${(v * 100).toFixed(1)}%</text>
+        `;
+      })
+      .join("");
+
+    const validPts = term.map((t, idx) => ({ t, idx, x: xOf(idx), y: yOf(t.atm_iv || yMin) }));
+    const linePts = validPts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+    const areaPts = validPts.length >= 2
+      ? `${validPts[0].x.toFixed(1)},${padT + plotH} ${linePts} ${validPts[validPts.length - 1].x.toFixed(1)},${padT + plotH}`
+      : "";
+
+    const hoverRow =
+      state.termHoverIdx !== null && term[state.termHoverIdx]
+        ? term[state.termHoverIdx]
+        : term.find((t) => t.expiration === oa.active_expiration) || term[0];
+    const scale = state.basisMappingEnabled && oa.basis_mapping.supported ? oa.basis_mapping.scale_factor : 1;
+    const hoverMoveScaled = hoverRow.expected_move_usd * scale;
+    const termReadoutText = `${fmtExpShort(hoverRow.expiration)} (${Math.round(hoverRow.dte)}d) · ATM IV ${(hoverRow.atm_iv * 100).toFixed(2)}% · EM ±1σ ${state.basisMappingEnabled ? `${hoverMoveScaled.toFixed(2)} pts` : `$${hoverMoveScaled.toFixed(2)}`} (±${hoverRow.expected_move_pct.toFixed(2)}%)`;
+
+    return `
+      <div class="oh-exp-section">
+        <div class="oh-exp-head">
+          <div class="oh-exp-title">IV Term Structure & Expected Move (±1σ)</div>
+          <div class="oh-legend">
+            <span><i class="oh-dot" style="background:${regime.dot};"></i>${esc(regime.label)}</span>
+          </div>
+        </div>
+        <div class="oh-inspector" id="oh-term-readout">
+          <span>${esc(termReadoutText)}</span>
+          <span>Click any row to focus EM ±1σ horizon</span>
+        </div>
+        <div class="oh-svg-wrap">
+          <svg id="oh-term-svg" viewBox="0 0 ${W} ${H}" width="100%" aria-label="IV Term Structure Curve">
+            ${yTicks}
+            ${areaPts ? `<polygon fill="rgba(56, 189, 248, 0.10)" points="${areaPts}" />` : ""}
+            ${validPts.length >= 2 ? `<polyline fill="none" stroke="#38BDF8" stroke-width="2" points="${linePts}" />` : ""}
+            ${validPts
+              .map(
+                (p) => `
+              <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="${p.t.expiration === oa.active_expiration ? "var(--accent, #E5C983)" : "#38BDF8"}" />
+              <text x="${p.x.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="var(--text-secondary, #A1A1AA)" font-size="10" font-family="ui-monospace, monospace">${Math.round(p.t.dte)}d</text>
+              <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="12" fill="transparent" data-term-idx="${p.idx}" style="cursor:pointer;" />
+            `
+              )
+              .join("")}
+          </svg>
+        </div>
+        <div class="oh-table-scroll">
+          <table class="oh-table">
+            <thead>
+              <tr>
+                <th class="oh-sticky">Expiration</th>
+                <th>DTE</th>
+                <th>ATM IV</th>
+                <th>EM ±1σ (${state.basisMappingEnabled ? "pts" : "$"})</th>
+                <th>EM ±1σ (%)</th>
+                <th>Straddle Mid</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${term
+                .map((r) => {
+                  const isAct = r.expiration === oa.active_expiration;
+                  const emScaled = r.expected_move_usd * scale;
+                  return `
+                <tr class="oh-term-row${isAct ? " active" : ""}" data-term-exp="${esc(r.expiration)}">
+                  <td class="oh-sticky">${esc(fmtExpShort(r.expiration))} (${esc(r.expiration)})</td>
+                  <td>${esc(r.dte >= 1 ? Math.round(r.dte) : r.dte.toFixed(2))}</td>
+                  <td class="oh-sky">${esc(`${(r.atm_iv * 100).toFixed(2)}%`)}</td>
+                  <td>${esc(state.basisMappingEnabled ? `±${emScaled.toFixed(2)}` : `±$${emScaled.toFixed(2)}`)}</td>
+                  <td>${esc(`±${r.expected_move_pct.toFixed(2)}%`)}</td>
+                  <td>${esc(r.straddle_mid > 0 ? `$${r.straddle_mid.toFixed(2)}` : "—")}</td>
+                </tr>`;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
     `;
   }
 
@@ -929,7 +1720,7 @@ export function mount(container, ctx = {}) {
     const gridLines = [0.25, 0.5, 0.75, 1]
       .map((f) => {
         const y = (padT + chartH * (1 - f)).toFixed(1);
-        return `<line x1="0" y1="${y}" x2="${W}" y2="${y}" stroke="rgba(255,255,255,0.05)" stroke-width="1" />`;
+        return `<line x1="0" y1="${y}" x2="${W}" y2="${y}" stroke="var(--border-hairline, rgba(148,163,184,0.16))" stroke-width="1" />`;
       })
       .join("");
 
@@ -947,7 +1738,7 @@ export function mount(container, ctx = {}) {
           <rect x="${(cx + 2).toFixed(1)}" y="${pY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, pH).toFixed(1)}" fill="#CE6D51" opacity="0.85" rx="2">
             <title>${esc(fmtExpShort(v.exp))} Puts: ${esc(isGex ? fmtUsdCompact(-v.p) : fmtNum(v.p))}</title>
           </rect>
-          <text x="${cx.toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#A1A1AA" font-size="10" font-family="ui-monospace, monospace">${esc(fmtExpShort(v.exp))}</text>
+          <text x="${cx.toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="var(--text-secondary, #A1A1AA)" font-size="10" font-family="ui-monospace, monospace">${esc(fmtExpShort(v.exp))}</text>
         `;
       })
       .join("");
@@ -961,8 +1752,8 @@ export function mount(container, ctx = {}) {
             <span><i class="oh-dot" style="background:#CE6D51;"></i>Puts</span>
           </div>
         </div>
-        <div style="overflow-x:auto;">
-          <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" style="min-width:${Math.min(W, 560)}px;display:block;">
+        <div class="oh-svg-wrap">
+          <svg viewBox="0 0 ${W} ${H}" width="100%" aria-label="${esc(title)}">
             ${gridLines}
             ${barsSvg}
           </svg>
@@ -994,12 +1785,25 @@ export function mount(container, ctx = {}) {
     if (destroyed) return;
     const chain = state.chain || buildFallbackOfflineChain(state.symbol);
     const analytics = computeChainAnalytics(chain, state);
+    const oa = analytics.optionsAnalytics;
+    const em = oa.expected_move;
+    const bm = oa.basis_mapping;
+    const useBasis = state.basisMappingEnabled && bm.supported;
+    const dispSpot = useBasis ? mapValIfBasis(analytics.spot, oa) : analytics.spot;
+    const dispCallWall = useBasis ? mapValIfBasis(analytics.callWall, oa) : analytics.callWall;
+    const dispPutWall = useBasis ? mapValIfBasis(analytics.putWall, oa) : analytics.putWall;
+    const dispZeroGamma = useBasis ? mapValIfBasis(analytics.zeroGamma, oa) : analytics.zeroGamma;
+    const dispMaxPain = useBasis ? mapValIfBasis(analytics.maxPain, oa) : analytics.maxPain;
+    const dispTopVol = useBasis ? mapValIfBasis(analytics.topVolumeStrike, oa) : analytics.topVolumeStrike;
+    const dispSymbolLabel = useBasis ? bm.futures_symbol : chain.symbol;
+
     const showCalls = state.side === "both" || state.side === "call";
     const showPuts = state.side === "both" || state.side === "put";
     const colSpanPerExp = (showCalls ? 1 : 0) + (showPuts ? 1 : 0);
     const totalCols = 1 + analytics.exps.length * colSpanPerExp;
 
     const isSample = Boolean(chain.is_sample);
+    const gateBlocked = isSample && state.provider !== "sample" && !state.allowSamplePreview;
     const isAirplaneGate = isSample && /airplane mode/i.test(String(chain.delayed_notice || ""));
     const statusDotColor = isSample
       ? "#A1A1AA"
@@ -1013,11 +1817,15 @@ export function mount(container, ctx = {}) {
           ? "15m delayed"
           : chain.feed_mode === "offline_import"
             ? "Offline"
-            : "";
+            : isSample && !gateBlocked
+              ? "Sample"
+              : "";
     const feedSummary = isSample
-      ? isAirplaneGate
-        ? "Airplane Mode on"
-        : "Connect free data"
+      ? gateBlocked
+        ? isAirplaneGate
+          ? "Airplane Mode on"
+          : "Connect free data"
+        : "Offline Sample Snapshot"
       : feedModeSuffix
         ? `${chain.provider_label || chain.provider || "Options Feed"} · ${feedModeSuffix}`
         : (chain.provider_label || chain.provider || "Options Feed");
@@ -1031,6 +1839,16 @@ export function mount(container, ctx = {}) {
         ? `${(((analytics.putWall - analytics.spot) / analytics.spot) * 100).toFixed(1)}%`
         : "";
 
+    const emMoveScaled = em ? (useBasis ? em.move_usd * bm.scale_factor : em.move_usd) : null;
+    const emValStr =
+      em && emMoveScaled !== null
+        ? `${useBasis ? `±${emMoveScaled.toFixed(2)} pts` : `±$${emMoveScaled.toFixed(2)}`}`
+        : "—";
+    const emPctStr = em ? `±${em.move_pct.toFixed(1)}%` : "";
+    const emMetaStr = em
+      ? `${fmtExpShort(em.expiration)} · ${em.dte >= 1 ? Math.round(em.dte) : em.dte.toFixed(1)}d · IV ${(em.atm_iv * 100).toFixed(1)}%`
+      : "Front expiration 1σ";
+
     let spotInserted = false;
     const bodyRowsHtml = [];
     for (let i = 0; i < analytics.strikes.length; i += 1) {
@@ -1039,7 +1857,7 @@ export function mount(container, ctx = {}) {
         spotInserted = true;
         bodyRowsHtml.push(`
           <tr class="oh-spot-row">
-            <td colspan="${totalCols}">${esc(chain.symbol)} · Spot ${esc(fmtSpot(analytics.spot))}</td>
+            <td colspan="${totalCols}">${esc(dispSymbolLabel)} · Spot ${esc(fmtSpot(dispSpot))}</td>
           </tr>
         `);
       }
@@ -1053,7 +1871,8 @@ export function mount(container, ctx = {}) {
               ? `<span class="oh-wall-tag oh-gold">MP</span>`
               : "";
 
-      let cellsHtml = `<td class="oh-sticky">${esc(fmtStrike(k))}${wallMark}</td>`;
+      const dispK = useBasis ? mapValIfBasis(k, oa) : k;
+      let cellsHtml = `<td class="oh-sticky">${esc(fmtStrike(dispK))}${wallMark}</td>`;
       for (const exp of analytics.exps) {
         if (showCalls) {
           const ck = `${k}|${exp}|call`;
@@ -1120,7 +1939,7 @@ export function mount(container, ctx = {}) {
     const expHeadersSub = analytics.exps
       .map(
         () =>
-          `${showCalls ? `<th class="oh-sub-c">Calls</th>` : ""}${showPuts ? `<th class="oh-sub-p"${!showCalls ? ' style="border-left:1px solid var(--border-hairline,rgba(255,255,255,0.08));"' : ""}>Puts</th>` : ""}`
+          `${showCalls ? `<th class="oh-sub-c">Calls</th>` : ""}${showPuts ? `<th class="oh-sub-p"${!showCalls ? ' style="border-left:1px solid var(--border-hairline,rgba(148,163,184,0.16));"' : ""}>Puts</th>` : ""}`
       )
       .join("");
 
@@ -1135,19 +1954,104 @@ export function mount(container, ctx = {}) {
       { id: "sample", label: "Offline Sample" },
     ];
 
+    const heatmapViewHtml = `
+      <div class="oh-filters">
+        <div class="oh-filter-group">
+          ${[
+            ["volume", "Volume"],
+            ["oi", "Open interest"],
+            ["gex", "Net GEX"],
+            ["vol_oi", "Vol / OI"],
+          ]
+            .map(([k, lbl]) => `<button type="button" class="oh-tab${state.metric === k ? " active" : ""}" data-oh-metric="${k}">${lbl}</button>`)
+            .join("")}
+        </div>
+        <div class="oh-filter-group">
+          ${[
+            ["next", "Next"],
+            ["1w", "1W"],
+            ["1m", "1M"],
+            ["all", "All"],
+          ]
+            .map(([k, lbl]) => `<button type="button" class="oh-tab${state.horizon === k ? " active" : ""}" data-oh-horizon="${k}">${lbl}</button>`)
+            .join("")}
+        </div>
+        <div class="oh-filter-group">
+          ${[
+            ["both", "Calls & Puts"],
+            ["call", "Calls"],
+            ["put", "Puts"],
+          ]
+            .map(([k, lbl]) => `<button type="button" class="oh-tab${state.side === k ? " active" : ""}" data-oh-side="${k}">${lbl}</button>`)
+            .join("")}
+        </div>
+        <div class="oh-filter-group">
+          ${[
+            ["10", "±10"],
+            ["20", "±20"],
+            ["all", "All"],
+          ]
+            .map(([k, lbl]) => `<button type="button" class="oh-tab${state.window === k ? " active" : ""}" data-oh-window="${k}">${lbl}</button>`)
+            .join("")}
+          <button type="button" class="oh-tab${state.scale === "sqrt" ? " active" : ""}" data-oh-scale="sqrt" style="margin-left:6px;">Sqrt</button>
+          <button type="button" class="oh-tab${state.scale === "linear" ? " active" : ""}" data-oh-scale="linear">Linear</button>
+        </div>
+      </div>
+
+      ${renderInspector(analytics)}
+
+      ${
+        state.error
+          ? `<div class="oh-notice" style="color:var(--neg,#CE6D51);">${esc(state.error)}</div>`
+          : ""
+      }
+
+      <div class="oh-table-scroll">
+        ${
+          analytics.strikes.length && analytics.exps.length
+            ? `
+              <table class="oh-table">
+                <thead>
+                  <tr>
+                    <th class="oh-sticky" rowspan="2">Strike</th>
+                    ${expHeadersTop}
+                  </tr>
+                  <tr>
+                    ${expHeadersSub}
+                  </tr>
+                </thead>
+                <tbody>
+                  ${bodyRowsHtml.join("")}
+                </tbody>
+              </table>
+            `
+            : `<div class="oh-notice">No contracts match the current filters. Try switching to All strikes or All expirations.</div>`
+        }
+      </div>
+
+      ${renderExpChart(analytics)}
+    `;
+
+    const subViewContentHtml =
+      state.viewMode === "smile"
+        ? renderSmileView(analytics)
+        : state.viewMode === "term"
+          ? renderTermView(analytics)
+          : heatmapViewHtml;
+
     container.innerHTML = `
       ${getStyles()}
       <div class="oh-wrap">
         <div class="oh-head">
           <div class="oh-title-row">
-            <h1 class="oh-title">${esc(chain.symbol)} Options Heatmap</h1>
+            <h1 class="oh-title">${esc(dispSymbolLabel)} Options Heatmap</h1>
             <span class="oh-sub"><i class="oh-dot" style="background:${statusDotColor};"></i>${esc(feedSummary)}${state.loading ? " · Updating…" : ""}</span>
           </div>
           <div class="oh-actions">
             <input type="file" id="oh-import-file" accept=".csv,.json,text/csv,application/json" style="display:none;" />
             <button type="button" class="oh-btn" id="oh-btn-import">Import CSV/JSON</button>
             <button type="button" class="oh-btn" id="oh-btn-refresh">Refresh</button>
-            <button type="button" class="oh-btn oh-btn-primary" id="oh-btn-pin"${isSample ? " disabled" : ""}>Pin levels to chart</button>
+            <button type="button" class="oh-btn oh-btn-primary" id="oh-btn-pin"${gateBlocked ? " disabled" : ""}>Pin levels to chart</button>
           </div>
         </div>
 
@@ -1166,16 +2070,33 @@ export function mount(container, ctx = {}) {
           </div>
         </div>
 
+        <div class="oh-subview-bar">
+          <div class="oh-subview-tabs">
+            ${[
+              ["heatmap", "Heatmap"],
+              ["smile", "IV Smile"],
+              ["term", "Term Structure"],
+            ]
+              .map(([k, lbl]) => `<button type="button" class="oh-tab${state.viewMode === k ? " active" : ""}" data-oh-view="${k}">${lbl}</button>`)
+              .join("")}
+          </div>
+          <div class="oh-sub">
+            ${em ? `EM ±1σ: <strong class="oh-sky">${esc(emValStr)}</strong>${emPctStr ? ` (${esc(emPctStr)})` : ""}` : ""}
+          </div>
+        </div>
+
+        ${renderBasisBar(oa)}
+
         <div class="oh-gate-stage">
           ${
-            isSample
+            gateBlocked
               ? `
                 <div class="oh-gate-overlay" id="oh-gate-overlay">
                   <div class="oh-gate-card">
                     <h2 class="oh-gate-title">${esc(isAirplaneGate ? "Airplane Mode is on" : `Connect free data for ${chain.symbol}`)}</h2>
                     <p class="oh-gate-copy">${
                       isAirplaneGate
-                        ? "Turn off Airplane Mode for live crypto options, connect a free US feed, or import a local CSV/JSON options snapshot."
+                        ? "Turn off Airplane Mode for live crypto options, preview the offline sample snapshot, or import a local CSV/JSON options snapshot."
                         : `US equity options require a free personal feed key — Alpaca ($0, no deposit), Tradier Sandbox ($0, 15m delayed), or Charles Schwab ($0 with funded account).`
                     }</p>
                     <div class="oh-gate-actions">
@@ -1184,6 +2105,7 @@ export function mount(container, ctx = {}) {
                           ? `<button type="button" class="oh-btn oh-btn-primary" id="oh-gate-connect">Connect free data</button>`
                           : ""
                       }
+                      <button type="button" class="oh-btn" id="oh-gate-preview">Preview sample</button>
                       <button type="button" class="oh-btn" id="oh-gate-btc">View live BTC-USD (Free)</button>
                       <button type="button" class="oh-btn" id="oh-gate-import">Import CSV/JSON</button>
                     </div>
@@ -1192,109 +2114,40 @@ export function mount(container, ctx = {}) {
               `
               : ""
           }
-          <div class="${isSample ? "oh-blurred" : ""}"${isSample ? ' aria-hidden="true"' : ""}>
+          <div class="${gateBlocked ? "oh-blurred" : ""}"${gateBlocked ? ' aria-hidden="true"' : ""}>
             <div class="oh-kpis">
               <div>
                 <div class="oh-kpi-label">Call wall / Put wall</div>
                 <div class="oh-kpi-val">
-                  <span class="oh-pos">${esc(analytics.callWall !== null ? fmtStrike(analytics.callWall) : "—")}</span>
-                  <span style="color:var(--text-muted,#52525B);margin:0 4px;">/</span>
-                  <span class="oh-neg">${esc(analytics.putWall !== null ? fmtStrike(analytics.putWall) : "—")}</span>
+                  <span class="oh-pos">${esc(dispCallWall !== null ? fmtStrike(dispCallWall) : "—")}</span>
+                  <span style="color:var(--text-muted,#71717A);margin:0 4px;">/</span>
+                  <span class="oh-neg">${esc(dispPutWall !== null ? fmtStrike(dispPutWall) : "—")}</span>
                 </div>
                 <div class="oh-kpi-meta">${cwDist || pwDist ? `${cwDist ? `CW ${cwDist}` : ""}${cwDist && pwDist ? " · " : ""}${pwDist ? `PW ${pwDist}` : ""}` : "Top gamma/OI concentration"}</div>
               </div>
               <div>
                 <div class="oh-kpi-label">Net gamma exposure</div>
                 <div class="oh-kpi-val ${analytics.totalNetGex >= 0 ? "oh-pos" : "oh-neg"}">${esc(fmtUsdCompact(analytics.totalNetGex))}</div>
-                <div class="oh-kpi-meta">Zero-gamma flip ${esc(analytics.zeroGamma !== null ? fmtSpot(analytics.zeroGamma) : "—")}</div>
+                <div class="oh-kpi-meta">Zero-gamma flip ${esc(dispZeroGamma !== null ? fmtSpot(dispZeroGamma) : "—")}</div>
               </div>
               <div>
                 <div class="oh-kpi-label">Put / Call ratio & Max pain</div>
-                <div class="oh-kpi-val">${esc(analytics.pcRatio > 0 ? analytics.pcRatio.toFixed(2) : "—")} <span class="oh-gold" style="font-size:14px;margin-left:6px;">${esc(analytics.maxPain !== null ? fmtStrike(analytics.maxPain) : "—")}</span></div>
-                <div class="oh-kpi-meta">Top vol magnet ${esc(analytics.topVolumeStrike !== null ? fmtStrike(analytics.topVolumeStrike) : "—")}</div>
+                <div class="oh-kpi-val">${esc(analytics.pcRatio > 0 ? analytics.pcRatio.toFixed(2) : "—")} <span class="oh-gold" style="font-size:14px;margin-left:6px;">${esc(dispMaxPain !== null ? fmtStrike(dispMaxPain) : "—")}</span></div>
+                <div class="oh-kpi-meta">Top vol magnet ${esc(dispTopVol !== null ? fmtStrike(dispTopVol) : "—")}</div>
+              </div>
+              <div>
+                <div class="oh-kpi-label">Expected move (±1σ)</div>
+                <div class="oh-kpi-val oh-sky">${esc(emValStr)} <span style="font-size:13px;font-weight:500;">${esc(emPctStr ? `(${emPctStr})` : "")}</span></div>
+                <div class="oh-kpi-meta">${esc(emMetaStr)}</div>
               </div>
             </div>
 
-            <div class="oh-filters">
-              <div class="oh-filter-group">
-                ${[
-                  ["volume", "Volume"],
-                  ["oi", "Open interest"],
-                  ["gex", "Net GEX"],
-                  ["vol_oi", "Vol / OI"],
-                ]
-                  .map(([k, lbl]) => `<button type="button" class="oh-tab${state.metric === k ? " active" : ""}" data-oh-metric="${k}">${lbl}</button>`)
-                  .join("")}
-              </div>
-              <div class="oh-filter-group">
-                ${[
-                  ["next", "Next"],
-                  ["1w", "1W"],
-                  ["1m", "1M"],
-                  ["all", "All"],
-                ]
-                  .map(([k, lbl]) => `<button type="button" class="oh-tab${state.horizon === k ? " active" : ""}" data-oh-horizon="${k}">${lbl}</button>`)
-                  .join("")}
-              </div>
-              <div class="oh-filter-group">
-                ${[
-                  ["both", "Calls & Puts"],
-                  ["call", "Calls"],
-                  ["put", "Puts"],
-                ]
-                  .map(([k, lbl]) => `<button type="button" class="oh-tab${state.side === k ? " active" : ""}" data-oh-side="${k}">${lbl}</button>`)
-                  .join("")}
-              </div>
-              <div class="oh-filter-group">
-                ${[
-                  ["10", "±10"],
-                  ["20", "±20"],
-                  ["all", "All"],
-                ]
-                  .map(([k, lbl]) => `<button type="button" class="oh-tab${state.window === k ? " active" : ""}" data-oh-window="${k}">${lbl}</button>`)
-                  .join("")}
-                <button type="button" class="oh-tab${state.scale === "sqrt" ? " active" : ""}" data-oh-scale="sqrt" style="margin-left:6px;">Sqrt</button>
-                <button type="button" class="oh-tab${state.scale === "linear" ? " active" : ""}" data-oh-scale="linear">Linear</button>
-              </div>
-            </div>
-
-            ${renderInspector(analytics)}
-
-            ${
-              state.error
-                ? `<div class="oh-notice" style="color:var(--neg,#CE6D51);">${esc(state.error)}</div>`
-                : ""
-            }
-
-            <div class="oh-table-scroll">
-              ${
-                analytics.strikes.length && analytics.exps.length
-                  ? `
-                    <table class="oh-table">
-                      <thead>
-                        <tr>
-                          <th class="oh-sticky" rowspan="2">Strike</th>
-                          ${expHeadersTop}
-                        </tr>
-                        <tr>
-                          ${expHeadersSub}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        ${bodyRowsHtml.join("")}
-                      </tbody>
-                    </table>
-                  `
-                  : `<div class="oh-notice">No contracts match the current filters. Try switching to All strikes or All expirations.</div>`
-              }
-            </div>
-
-            ${renderExpChart(analytics)}
+            ${subViewContentHtml}
           </div>
         </div>
 
         ${
-          !isSample && chain.delayed_notice
+          !gateBlocked && chain.delayed_notice
             ? `<div class="oh-notice">${esc(chain.delayed_notice)}</div>`
             : ""
         }
@@ -1302,6 +2155,23 @@ export function mount(container, ctx = {}) {
     `;
 
     bindEvents(analytics);
+  }
+
+  function applySelectedSymbol(rawInput) {
+    const norm = normSymbol(rawInput);
+    if (!norm) return;
+    const cfg = resolveBasisConfig(norm);
+    state.chartSymbol = norm;
+    state.symbol = cfg.isFuturesInput ? cfg.cashSymbol : norm;
+    state.basisMappingEnabled = cfg.isFuturesInput;
+    state.futuresTarget = cfg.supported ? cfg.futuresSymbol : "ES1!";
+    state.futuresSpot = null;
+    state.selectedExp = "";
+    state.selectedKey = "";
+    state.smileHoverIdx = null;
+    state.termHoverIdx = null;
+    state.allowSamplePreview = false;
+    loadChain();
   }
 
   function bindEvents(analytics) {
@@ -1312,21 +2182,14 @@ export function mount(container, ctx = {}) {
 
     container.querySelectorAll("[data-oh-ticker]").forEach((btn) => {
       on(btn, "click", () => {
-        state.symbol = normSymbol(btn.getAttribute("data-oh-ticker"));
-        state.selectedKey = "";
-        loadChain();
+        applySelectedSymbol(btn.getAttribute("data-oh-ticker"));
       });
     });
 
     const symInput = container.querySelector("#oh-sym-input");
     const submitSym = () => {
       if (!symInput) return;
-      const next = normSymbol(symInput.value);
-      if (next) {
-        state.symbol = next;
-        state.selectedKey = "";
-        loadChain();
-      }
+      applySelectedSymbol(symInput.value);
     };
     on(container.querySelector("#oh-btn-go"), "click", submitSym);
     on(symInput, "keydown", (ev) => {
@@ -1340,9 +2203,151 @@ export function mount(container, ctx = {}) {
 
     on(container.querySelector("#oh-btn-refresh"), "click", () => loadChain());
 
+    container.querySelectorAll("[data-oh-view]").forEach((btn) => {
+      on(btn, "click", () => {
+        state.viewMode = btn.getAttribute("data-oh-view") || "heatmap";
+        state.smileHoverIdx = null;
+        state.termHoverIdx = null;
+        render();
+      });
+    });
+
+    on(container.querySelector("#oh-smile-exp"), "change", (ev) => {
+      state.selectedExp = String(ev.target.value || "");
+      state.smileHoverIdx = null;
+      render();
+    });
+
+    container.querySelectorAll("[data-term-exp]").forEach((rowEl) => {
+      on(rowEl, "click", () => {
+        const exp = rowEl.getAttribute("data-term-exp") || "";
+        if (exp) {
+          state.selectedExp = exp;
+          state.termHoverIdx = null;
+          render();
+        }
+      });
+    });
+
+    const smileReadoutEl = container.querySelector("#oh-smile-readout");
+    const smilePts = analytics?.optionsAnalytics?.iv_smile || [];
+    container.querySelectorAll("[data-smile-idx]").forEach((dotEl) => {
+      const idx = Number(dotEl.getAttribute("data-smile-idx"));
+      const updateSmileReadout = () => {
+        const r = smilePts[idx];
+        if (!r || !smileReadoutEl) return;
+        state.smileHoverIdx = idx;
+        const txt = `${fmtStrike(r.strike)} (${r.moneyness_pct >= 0 ? "+" : ""}${r.moneyness_pct.toFixed(1)}%) · Call ${r.call_iv !== null ? (r.call_iv * 100).toFixed(1) + "%" : "—"} · Put ${r.put_iv !== null ? (r.put_iv * 100).toFixed(1) + "%" : "—"} · Mid ${r.mid_iv !== null ? (r.mid_iv * 100).toFixed(1) + "%" : "—"}`;
+        if (smileReadoutEl.firstElementChild) smileReadoutEl.firstElementChild.textContent = txt;
+      };
+      on(dotEl, "mouseenter", updateSmileReadout);
+      on(dotEl, "click", updateSmileReadout);
+    });
+
+    const termReadoutEl = container.querySelector("#oh-term-readout");
+    const termPts = analytics?.optionsAnalytics?.iv_term_structure || [];
+    const termBm = analytics?.optionsAnalytics?.basis_mapping;
+    const termScale = state.basisMappingEnabled && termBm?.supported ? termBm.scale_factor : 1;
+    container.querySelectorAll("[data-term-idx]").forEach((dotEl) => {
+      const idx = Number(dotEl.getAttribute("data-term-idx"));
+      const updateTermReadout = () => {
+        const r = termPts[idx];
+        if (!r || !termReadoutEl) return;
+        state.termHoverIdx = idx;
+        const scaled = r.expected_move_usd * termScale;
+        const txt = `${fmtExpShort(r.expiration)} (${Math.round(r.dte)}d) · ATM IV ${(r.atm_iv * 100).toFixed(2)}% · EM ±1σ ${state.basisMappingEnabled ? `${scaled.toFixed(2)} pts` : `$${scaled.toFixed(2)}`} (±${r.expected_move_pct.toFixed(2)}%)`;
+        if (termReadoutEl.firstElementChild) termReadoutEl.firstElementChild.textContent = txt;
+      };
+      on(dotEl, "mouseenter", updateTermReadout);
+      on(dotEl, "click", () => {
+        const r = termPts[idx];
+        if (r?.expiration) {
+          state.selectedExp = r.expiration;
+          state.termHoverIdx = idx;
+          render();
+        }
+      });
+    });
+
+    on(container.querySelector("#oh-btn-basis-toggle"), "click", () => {
+      state.basisMappingEnabled = !state.basisMappingEnabled;
+      const bm = analytics?.optionsAnalytics?.basis_mapping;
+      render();
+      if (state.basisMappingEnabled && bm?.supported && state.futuresSpot === null && typeof ctx.getBars === "function") {
+        (async () => {
+          try {
+            const fSym = state.futuresTarget || bm.futures_symbol || "ES1!";
+            let fBars = await ctx.getBars({ symbol: fSym, limit: 5 });
+            if ((!Array.isArray(fBars) || !fBars.length) && fSym !== bm.futures_symbol) {
+              fBars = await ctx.getBars({ symbol: bm.futures_symbol, limit: 5 });
+            }
+            if (Array.isArray(fBars) && fBars.length) {
+              const closePx = Number(fBars[fBars.length - 1]?.close || 0);
+              if (Number.isFinite(closePx) && closePx > 0 && state.futuresSpot !== closePx) {
+                state.futuresSpot = closePx;
+                if (state.basisMappingEnabled) render();
+              }
+            }
+          } catch {
+            /* offline fallback uses nominal scale + manual offset */
+          }
+        })();
+      }
+    });
+
+    const basisOffsetEl = container.querySelector("#oh-basis-offset");
+    const syncBasisOffsetInPlace = (rawVal) => {
+      const val = Number(rawVal);
+      const nextOff = Number.isFinite(val) ? val : 0;
+      state.manualBasisOffset = nextOff;
+      state.basisManualOffset = nextOff;
+      const oaNext = computeOptionsAnalytics(
+        state.chain?.contracts || [],
+        analytics.spot,
+        state.chain?.symbol || state.symbol,
+        state.futuresSpot,
+        nextOff,
+        state.selectedExp || null
+      );
+      analytics.optionsAnalytics = oaNext;
+      const bm = oaNext.basis_mapping;
+      const readout = container.querySelector("#oh-basis-readout");
+      if (readout && bm?.supported) {
+        const spreadTotal = Number(bm.basis_spread || 0);
+        const spreadSign = spreadTotal >= 0 ? "+" : "";
+        const futDisplay = bm.cash_spot > 0 ? Number((bm.cash_spot * bm.scale_factor + spreadTotal).toFixed(2)) : bm.futures_spot;
+        readout.textContent = `Cash ${bm.cash_symbol} ${fmtSpot(bm.cash_spot)} → ${bm.futures_symbol} ${futDisplay ? fmtSpot(futDisplay) : "—"} · Spread ${spreadSign}${spreadTotal.toFixed(2)} (×${bm.scale_factor.toFixed(2)})`;
+      }
+    };
+    on(basisOffsetEl, "input", (ev) => syncBasisOffsetInPlace(ev.target.value));
+    on(basisOffsetEl, "change", (ev) => syncBasisOffsetInPlace(ev.target.value));
+    on(basisOffsetEl, "keydown", (ev) => {
+      if (ev.key === "Enter") {
+        syncBasisOffsetInPlace(basisOffsetEl?.value);
+        render();
+      }
+    });
+
     on(container.querySelector("#oh-btn-pin"), "click", async () => {
       const sym = normSymbol(state.chain?.symbol || state.symbol);
-      const payload = {
+      const oa = analytics.optionsAnalytics;
+      const em = oa?.expected_move;
+      const bm = oa?.basis_mapping;
+      const nowIso = new Date().toISOString();
+
+      const cashEm = em
+        ? {
+            expiration: em.expiration,
+            dte: em.dte,
+            atmIv: em.atm_iv,
+            moveUsd: em.move_usd,
+            movePct: em.move_pct,
+            upper1Sigma: em.upper_1sigma,
+            lower1Sigma: em.lower_1sigma,
+          }
+        : null;
+
+      const cashPayload = {
         symbol: sym,
         spot: analytics.spot,
         callWall: analytics.callWall,
@@ -1352,20 +2357,68 @@ export function mount(container, ctx = {}) {
         topVolumeStrike: analytics.topVolumeStrike,
         netGex: analytics.totalNetGex,
         pcRatio: analytics.pcRatio,
+        ...(cashEm ? { expectedMove: cashEm } : {}),
         providerLabel: state.chain?.provider_label || "",
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
       };
+
+      let primaryPayload = cashPayload;
+      let targetOpenSym = sym;
+
       if (typeof ctx.getSetting === "function" && typeof ctx.setSetting === "function") {
         const prevMap = ctx.getSetting("pinned_levels_by_symbol", {}) || {};
-        const nextMap = { ...(typeof prevMap === "object" ? prevMap : {}), [sym]: payload };
+        const nextMap = { ...(typeof prevMap === "object" ? prevMap : {}), [sym]: cashPayload };
+
+        if (bm && bm.supported && Array.isArray(bm.targets) && bm.targets.length) {
+          const mappedSpot = mapLevelCashToFutures(analytics.spot, bm);
+          const mappedEm = em
+            ? {
+                expiration: em.expiration,
+                dte: em.dte,
+                atmIv: em.atm_iv,
+                moveUsd: Number((em.move_usd * bm.scale_factor).toFixed(2)),
+                movePct: em.move_pct,
+                upper1Sigma: mapLevelCashToFutures(em.upper_1sigma, bm),
+                lower1Sigma: mapLevelCashToFutures(em.lower_1sigma, bm),
+              }
+            : null;
+          const mappedBase = {
+            spot: mappedSpot,
+            callWall: mapLevelCashToFutures(analytics.callWall, bm),
+            putWall: mapLevelCashToFutures(analytics.putWall, bm),
+            zeroGamma: mapLevelCashToFutures(analytics.zeroGamma, bm),
+            maxPain: mapLevelCashToFutures(analytics.maxPain, bm),
+            topVolumeStrike: mapLevelCashToFutures(analytics.topVolumeStrike, bm),
+            netGex: analytics.totalNetGex,
+            pcRatio: analytics.pcRatio,
+            basisSourceSymbol: sym,
+            basisSpread: Number(Number(bm.basis_spread || 0).toFixed(2)),
+            basisScale: bm.scale_factor,
+            ...(mappedEm ? { expectedMove: mappedEm } : {}),
+            providerLabel: state.chain?.provider_label || "",
+            updatedAt: nowIso,
+          };
+          for (const tSym of bm.targets) {
+            nextMap[tSym] = { symbol: tSym, ...mappedBase };
+          }
+          if (state.basisMappingEnabled) {
+            targetOpenSym = state.futuresTarget || bm.futures_symbol || bm.targets[0];
+            primaryPayload = { symbol: targetOpenSym, ...mappedBase };
+          }
+        }
+
         ctx.setSetting("pinned_levels_by_symbol", nextMap);
-        ctx.setSetting("pinned_levels", payload);
+        ctx.setSetting("pinned_levels", primaryPayload);
       }
       if (typeof ctx.showToast === "function") {
-        ctx.showToast(`Pinned ${sym} Call/Put Walls & GEX to chart`);
+        ctx.showToast(
+          bm && bm.supported
+            ? `Pinned ${sym} & mapped ${bm.futures_symbol} GEX + EM ±1σ to chart`
+            : `Pinned ${sym} Call/Put Walls, GEX & EM ±1σ to chart`
+        );
       }
       if (typeof ctx.openChart === "function") {
-        await ctx.openChart({ symbol: sym, enableIndicator: "options-heatmap-gex" });
+        await ctx.openChart({ symbol: targetOpenSym, enableIndicator: "options-heatmap-gex" });
       }
     });
 
@@ -1376,6 +2429,10 @@ export function mount(container, ctx = {}) {
     on(container.querySelector("#oh-gate-import"), "click", () => {
       if (fileInput) fileInput.click();
     });
+    on(container.querySelector("#oh-gate-preview"), "click", () => {
+      state.allowSamplePreview = true;
+      render();
+    });
     on(container.querySelector("#oh-gate-connect"), "click", async () => {
       if (typeof ctx.openConnections === "function") {
         await ctx.openConnections();
@@ -1384,10 +2441,8 @@ export function mount(container, ctx = {}) {
       }
     });
     on(container.querySelector("#oh-gate-btc"), "click", () => {
-      state.symbol = "BTC-USD";
       state.provider = "auto";
-      state.selectedKey = "";
-      loadChain();
+      applySelectedSymbol("BTC-USD");
     });
     on(fileInput, "change", () => {
       const file = fileInput?.files?.[0];
@@ -1397,6 +2452,7 @@ export function mount(container, ctx = {}) {
         try {
           state.chain = parseImportedSnapshotText(String(reader.result || ""), state.symbol);
           state.symbol = state.chain.symbol;
+          state.selectedExp = "";
           state.error = "";
           state.selectedKey = "";
           if (typeof ctx.showToast === "function") {
@@ -1469,6 +2525,8 @@ export function mount(container, ctx = {}) {
     state.error = "";
     render();
 
+    const basisCfg = resolveBasisConfig(state.symbol);
+
     if (typeof ctx.getOptionsChain !== "function") {
       state.loading = false;
       state.chain = buildFallbackOfflineChain(state.symbol);
@@ -1487,6 +2545,21 @@ export function mount(container, ctx = {}) {
           }
         } catch {
           /* optional spot hint */
+        }
+        if (basisCfg.supported && (state.basisMappingEnabled || basisCfg.isFuturesInput)) {
+          try {
+            const fSym = state.futuresTarget || basisCfg.futuresSymbol;
+            let fBars = await ctx.getBars({ symbol: fSym, limit: 5 });
+            if ((!Array.isArray(fBars) || !fBars.length) && fSym !== basisCfg.futuresSymbol) {
+              fBars = await ctx.getBars({ symbol: basisCfg.futuresSymbol, limit: 5 });
+            }
+            if (Array.isArray(fBars) && fBars.length) {
+              const fClose = Number(fBars[fBars.length - 1]?.close || 0);
+              if (Number.isFinite(fClose) && fClose > 0) state.futuresSpot = fClose;
+            }
+          } catch {
+            /* offline fallback uses nominal scale + manual offset */
+          }
         }
       }
       const res = await ctx.getOptionsChain({
@@ -1522,11 +2595,9 @@ export function mount(container, ctx = {}) {
   if (typeof ctx.onEvent === "function") {
     offSymbol = ctx.onEvent("symbol:changed", (detail) => {
       if (detail?.symbol) {
-        const nextSym = normSymbol(detail.symbol);
-        if (nextSym && nextSym !== state.symbol) {
-          state.symbol = nextSym;
-          state.selectedKey = "";
-          loadChain();
+        const nextChartSym = normSymbol(detail.symbol);
+        if (nextChartSym && nextChartSym !== state.chartSymbol) {
+          applySelectedSymbol(nextChartSym);
         }
       }
     });
