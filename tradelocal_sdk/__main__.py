@@ -1,4 +1,4 @@
-"""CLI entrypoint for `python3 -m tradelocal_sdk <validate|test|mcp|mcp-config> ...`."""
+"""CLI entrypoint for `python3 -m tradelocal_sdk <validate|test|pine|mcp|mcp-config> ...`."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ def main(argv: list[str] | None = None) -> int:
             "Usage:\n"
             "  python3 -m tradelocal_sdk test <plugin_or_agent_dir> [--all] [--json]\n"
             "  python3 -m tradelocal_sdk validate <plugin_or_agent_dir> [--all] [--json]\n"
+            "  python3 -m tradelocal_sdk pine <file.pine> [--out <dir>] [--json]\n"
             "  python3 -m tradelocal_sdk mcp\n"
             "  python3 -m tradelocal_sdk mcp-config [--json]"
         )
@@ -28,6 +29,10 @@ def main(argv: list[str] | None = None) -> int:
         from tradelocal_sdk.validator import main as validator_main
 
         return validator_main(rest)
+    if cmd == "pine":
+        from tradelocal_sdk.pine_converter import main as pine_main
+
+        return pine_main(rest)
     if cmd == "mcp":
         from tradelocal_sdk.mcp_server import serve_sdk_mcp_stdio
 

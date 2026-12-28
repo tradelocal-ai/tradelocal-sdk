@@ -1232,3 +1232,232 @@ def test_alias_manifests_trigger_and_journal_rule_validate_and_test(tmp_path: Pa
     assert test_plugin(jr_dir)["passed"] is True
 
 
+def _write_converted_bundle(target_dir: Path, result: dict) -> Path:
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for fname, content in result["files"].items():
+        (target_dir / fname).write_text(content, encoding="utf-8")
+    return target_dir
+
+
+def test_pine_v5_converter_full_ta_and_visual_primitives(tmp_path: Path) -> None:
+    import re
+    import shutil
+    import subprocess
+    from tradelocal_sdk.pine_converter import convert_pine_to_tradelocal_js
+
+    pine_v5 = """//@version=5
+indicator("Multi TA Suite", shorttitle="MTA", overlay=true)
+
+src = input.source(close, "Source")
+fastLen = input.int(9, "Fast EMA")
+slowLen = input.int(21, "Slow EMA")
+bbLen = input.int(20, "BB Length")
+bbMult = input.float(2.0, "BB Mult")
+showBg = input.bool(true, "Show Regime Bg")
+
+fast = ta.ema(src, fastLen)
+slow = ta.ema(src, slowLen)
+rmaVal = ta.rma(src, 14)
+rsiVal = ta.rsi(src, 14)
+atrVal = ta.atr(14)
+vwapVal = ta.vwap(src)
+sdVal = ta.stdev(src, 10)
+hiVal = ta.highest(high, 10)
+loVal = ta.lowest(low, 10)
+
+[macdLine, sigLine, histLine] = ta.macd(src, 12, 26, 9)
+[bbMid, bbUp, bbLo] = ta.bb(src, bbLen, bbMult)
+[stLine, stDir] = ta.supertrend(3.0, 10)
+
+bullCross = ta.crossover(fast, slow)
+bearCross = ta.crossunder(fast, slow)
+
+var float lastCrossPx = na
+if bullCross
+    lastCrossPx := close
+else if bearCross
+    lastCrossPx := close
+
+prevClose = nz(close[1], close)
+deltaRange = math.abs(high - low) + math.max(0.0, nz(atrVal, 0.0))
+isBull = (fast > slow) and not na(rsiVal) and (rsiVal > 45 or deltaRange > 0)
+
+pUp = plot(bbUp, title="BB Upper", color=color.aqua, linewidth=1)
+pLo = plot(bbLo, title="BB Lower", color=color.aqua, linewidth=1)
+plot(fast, title="Fast EMA", color=color.yellow, linewidth=2)
+plot(stLine, title="Supertrend", color=stDir == 1 ? color.green : color.red)
+plot(vwapVal, title="VWAP", color=#E5C983)
+plot(nz(lastCrossPx, prevClose), title="Last Cross")
+
+fill(pUp, pLo, color=color.new(color.aqua, 88), title="BB Cloud")
+bgcolor(showBg and isBull ? color.new(color.green, 86) : showBg ? color.new(color.red, 88) : na, title="Trend Bg")
+"""
+    res = convert_pine_to_tradelocal_js(pine_v5)
+    assert res["ok"] is True
+    assert res["pineVersion"] == 5
+    assert res["placement"] == "overlay"
+    assert res["needsAiRefinement"] is False
+    assert res["unsupportedFeatures"] == []
+    assert any(d["severity"] == "info" and d["code"] == "fill_chunked_24" for d in res["diagnostics"])
+
+    manifest = res["manifest"]
+    assert manifest["sdk_version"] == "1.1"
+    assert manifest["runs_on"] == "web_desktop"
+    assert manifest["ai_execution"] is False
+    assert manifest["network"] is False
+    assert manifest["allowed_hosts"] == []
+
+    js_code = res["indicator_js"]
+    assert "ta.bollinger(" in js_code
+    assert "ta.atr(bars," in js_code
+    assert "ta.vwap(bars)" in js_code
+    assert "ta.supertrend(bars," in js_code
+    assert "Math.abs" in js_code and "Math.max" in js_code
+
+    pdir = _write_converted_bundle(tmp_path / "mta-v5", res)
+    val_rep = validate_plugin(pdir)
+    assert val_rep["passed"] is True, val_rep["findings"]
+    run_rep = test_plugin(pdir)
+    assert run_rep["passed"] is True, run_rep["checks"]
+
+    # Execute directly in Node to verify bb/supertrend/zones/series values
+    node_bin = shutil.which("node")
+    assert node_bin is not None
+    ta_path = (SDK_ROOT / "tradelocal_sdk" / "ta.mjs").resolve()
+    verify_script = """
+import { pathToFileURL } from 'node:url';
+const taMod = await import(pathToFileURL(process.argv[2]).href);
+const ta = Object.freeze(taMod.createTaToolkit());
+const mod = await import(pathToFileURL(process.argv[1]).href);
+const bars = Array.from({ length: 120 }, (_, i) => ({
+  time: 1766188800000 + i * 3600000,
+  open: 100 + i * 0.2,
+  high: 101 + i * 0.2 + Math.sin(i / 4) * 0.5,
+  low: 99 + i * 0.2 - Math.cos(i / 4) * 0.5,
+  close: 100.4 + i * 0.2 + Math.sin(i / 5) * 1.2,
+  volume: 1000 + i * 10,
+}));
+const out = mod.compute(bars, mod.meta.params, { ta });
+if (out.series.length < 5) throw new Error('Expected >= 5 plotted series');
+if (out.zones.length === 0 || out.zones.length > 24) throw new Error(`Expected 1..24 zones, got ${out.zones.length}`);
+const bbUp = out.series[0].values;
+const bbLo = out.series[1].values;
+if (!(bbUp[119] > bbLo[119])) throw new Error('Bollinger upper must exceed lower');
+const stVals = out.series[3].values;
+if (stVals[119] == null) throw new Error('Expected finite Supertrend value');
+console.log(JSON.stringify({ ok: true, series: out.series.length, zones: out.zones.length }));
+"""
+    proc = subprocess.run(
+        [node_bin, "--input-type=module", "-e", verify_script, str(pdir / "indicator.js"), str(ta_path)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    assert json.loads(proc.stdout)["ok"] is True
+
+
+def test_pine_v4_oscillator_and_hline_fill(tmp_path: Path) -> None:
+    from tradelocal_sdk.pine_converter import convert_pine_to_tradelocal_js
+
+    pine_v4 = """//@version=4
+study("RSI Zones V4", shorttitle="RSIV4", overlay=false)
+len = input(14, title="RSI Length", type=input.integer)
+ob = input(70, "Overbought")
+os = input(30, "Oversold")
+r = rsi(close, len)
+s = sma(r, 5)
+crossUp = crossover(r, s)
+h1 = hline(ob, title="OB", color=red, linestyle=hline.style_dashed)
+h2 = hline(os, title="OS", color=green, linestyle=hline.style_dotted)
+fill(h1, h2, color=blue, transp=90, title="RSI Band")
+plot(r, title="RSI", color=purple, linewidth=2)
+plot(s, title="RSI MA", color=orange)
+bgcolor(crossUp ? green : na, transp=85, title="Cross Up")
+"""
+    res = convert_pine_to_tradelocal_js(pine_v4)
+    assert res["ok"] is True
+    assert res["pineVersion"] == 4
+    assert res["placement"] == "oscillator"
+    assert res["needsAiRefinement"] is False
+
+    pdir = _write_converted_bundle(tmp_path / "rsi-v4", res)
+    assert validate_plugin(pdir)["passed"] is True
+    run_rep = test_plugin(pdir)
+    assert run_rep["passed"] is True, run_rep["checks"]
+    ind_check = next(c for c in run_rep["checks"] if c["check"] == "js_indicator_compute")
+    detail = json.loads(ind_check["detail"])
+    assert detail["series"] == 2
+    assert detail["lines"] == 2
+    assert detail["zones"] >= 1
+
+
+def test_pine_converter_mangles_forbidden_identifiers_and_reports_unsupported_calls(tmp_path: Path) -> None:
+    import re
+    from tradelocal_sdk.pine_converter import convert_pine_to_tradelocal_js
+
+    pine_tricky = """//@version=5
+indicator("Forbidden Ident & Security", overlay=true)
+window = input.int(20, "Window")
+document = input.float(2.0, "Multiplier")
+fetch = ta.ema(close, window)
+eval = fetch + document
+htf = request.security(syminfo.tickerid, "D", close)
+strategy.entry("Long", strategy.long)
+plot(eval, title="Safe Line", color=color.yellow)
+"""
+    res = convert_pine_to_tradelocal_js(pine_tricky)
+    assert res["ok"] is True
+    assert "_p_window" in res["params"]
+    assert "_p_document" in res["params"]
+    assert "window" not in res["params"]
+    assert "document" not in res["params"]
+
+    js_code = res["indicator_js"]
+    for forbidden_tok in (r"\bwindow\b", r"\bdocument\b", r"\bfetch\s*\(", r"\beval\s*\(", r"\bprocess\.", r"\bReflect\b", r"\bProxy\b"):
+        assert not re.search(forbidden_tok, js_code), f"Forbidden token matched in generated JS: {forbidden_tok}"
+
+    assert res["needsAiRefinement"] is True
+    assert "request.security" in res["unsupportedFeatures"]
+    assert "strategy.entry" in res["unsupportedFeatures"]
+    assert all(d["code"] == "unsupported_pine_call" and d["severity"] == "warning" for d in res["diagnostics"])
+
+    pdir = _write_converted_bundle(tmp_path / "forbidden-ident", res)
+    assert validate_plugin(pdir)["passed"] is True
+    assert test_plugin(pdir)["passed"] is True
+
+
+def test_pine_cli_subcommand_writes_valid_plugin_and_emits_json(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    pine_file = tmp_path / "ema_cross.pine"
+    pine_file.write_text(
+        """//@version=5
+indicator("CLI EMA Cross", shorttitle="CLIEMA", overlay=true)
+fast = ta.ema(close, 9)
+slow = ta.ema(close, 21)
+plot(fast, title="Fast", color=color.yellow)
+plot(slow, title="Slow", color=color.blue)
+""",
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "cli-out-plugin"
+    proc = subprocess.run(
+        [sys.executable, "-m", "tradelocal_sdk", "pine", str(pine_file), "--out", str(out_dir), "--json"],
+        cwd=str(SDK_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    payload = json.loads(proc.stdout)
+    assert payload["ok"] is True
+    assert payload["plugin_id"] == "cliema"
+    assert (out_dir / "manifest.json").is_file()
+    assert (out_dir / "indicator.js").is_file()
+    assert validate_plugin(out_dir)["passed"] is True
+    assert test_plugin(out_dir)["passed"] is True
+
+
+

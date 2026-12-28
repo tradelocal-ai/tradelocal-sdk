@@ -514,6 +514,9 @@ function toChartSymbol(sym) {
 }
 
 export async function mount(container, ctx = {}) {
+  if (!container || typeof container !== "object") {
+    return () => {};
+  }
   ensureStyles();
 
   let destroyed = false;
@@ -703,9 +706,12 @@ export async function mount(container, ctx = {}) {
     </div>
   `;
 
-  const root = container.querySelector(".tl-mt-root");
-  const q = (sel) => root.querySelector(sel);
-  const qa = (sel) => Array.from(root.querySelectorAll(sel));
+  const root = typeof container.querySelector === "function" ? container.querySelector(".tl-mt-root") : null;
+  if (!root || typeof document === "undefined" || typeof window === "undefined") {
+    return () => {};
+  }
+  const q = (sel) => (typeof root.querySelector === "function" ? root.querySelector(sel) : null);
+  const qa = (sel) => (typeof root.querySelectorAll === "function" ? Array.from(root.querySelectorAll(sel)) : []);
 
   const S = {
     sym: "NVDA",
@@ -2076,32 +2082,47 @@ export async function mount(container, ctx = {}) {
   }
 
   /* Populate static controls */
-  q("#mt-tabs").innerHTML = Object.entries(PAGES)
-    .map(([k, [lbl]]) => `<button type="button" role="tab" data-p="${k}">${lbl}</button>`)
-    .join("");
-  q("#mt-gr").innerHTML = Object.keys(GROUPS)
-    .map((k) => `<button type="button" role="tab">${k}</button>`)
-    .join("");
-  q("#mt-tf").innerHTML = Object.keys(TIMEFRAMES)
-    .map((t) => `<button type="button">${t}</button>`)
-    .join("");
-  q("#mt-ty").innerHTML = '<button type="button">Line</button><button type="button">Candle</button>';
-  q("#mt-hp").innerHTML = [
-    ["NVDA, TSLA, BTC, any symbol", "Chart, order book, VWAP and live trades"],
-    ["GOLD, OIL, SPX, QQQ, EUR", "Metals, crude oil, indices and FX"],
-    ["1 or VAP", "Price, VWAP, Volume at Price, Order Book and Live Tape"],
-    ["2 or HEAT", "Volume-weighted Stock Heatmap"],
-    ["3 or MOV", "Biggest 24h gainers and losers"],
-    ["4 or BT", "Moving average crossover strategy tester"],
-    ["5 or NEWS", "Live newsroom wire (Reuters, CNBC, WSJ, MarketWatch, AP...)"],
-    ["6 or PANIC", "Market breadth & return distribution panic check"],
-    ["96 or CHART", "Open active symbol directly in TradeLocal Charts"],
-    ["97 or FULL", "Toggle edge-to-edge Fullscreen Terminal mode"],
-    ["99 or SOUND", "Toggle retro square-wave whale/volatility alert sound"],
-    ["21 to 32", "Jump directly to row 21)–32) in the active Market Monitor tab"],
-  ]
-    .map(([cmd, desc]) => `<tr><td class="w">${esc(cmd)}</td><td>${esc(desc)}</td></tr>`)
-    .join("");
+  const tabsEl = q("#mt-tabs");
+  if (tabsEl) {
+    tabsEl.innerHTML = Object.entries(PAGES)
+      .map(([k, [lbl]]) => `<button type="button" role="tab" data-p="${k}">${lbl}</button>`)
+      .join("");
+  }
+  const grEl = q("#mt-gr");
+  if (grEl) {
+    grEl.innerHTML = Object.keys(GROUPS)
+      .map((k) => `<button type="button" role="tab">${k}</button>`)
+      .join("");
+  }
+  const tfEl = q("#mt-tf");
+  if (tfEl) {
+    tfEl.innerHTML = Object.keys(TIMEFRAMES)
+      .map((t) => `<button type="button">${t}</button>`)
+      .join("");
+  }
+  const tyEl = q("#mt-ty");
+  if (tyEl) {
+    tyEl.innerHTML = '<button type="button">Line</button><button type="button">Candle</button>';
+  }
+  const hpEl = q("#mt-hp");
+  if (hpEl) {
+    hpEl.innerHTML = [
+      ["NVDA, TSLA, BTC, any symbol", "Chart, order book, VWAP and live trades"],
+      ["GOLD, OIL, SPX, QQQ, EUR", "Metals, crude oil, indices and FX"],
+      ["1 or VAP", "Price, VWAP, Volume at Price, Order Book and Live Tape"],
+      ["2 or HEAT", "Volume-weighted Stock Heatmap"],
+      ["3 or MOV", "Biggest 24h gainers and losers"],
+      ["4 or BT", "Moving average crossover strategy tester"],
+      ["5 or NEWS", "Live newsroom wire (Reuters, CNBC, WSJ, MarketWatch, AP...)"],
+      ["6 or PANIC", "Market breadth & return distribution panic check"],
+      ["96 or CHART", "Open active symbol directly in TradeLocal Charts"],
+      ["97 or FULL", "Toggle edge-to-edge Fullscreen Terminal mode"],
+      ["99 or SOUND", "Toggle retro square-wave whale/volatility alert sound"],
+      ["21 to 32", "Jump directly to row 21)–32) in the active Market Monitor tab"],
+    ]
+      .map(([cmd, desc]) => `<tr><td class="w">${esc(cmd)}</td><td>${esc(desc)}</td></tr>`)
+      .join("");
+  }
 
   /* Event bindings (zero <form> submission so sandbox="allow-scripts" stays strict) */
   const submitCommand = () => {
@@ -2112,8 +2133,8 @@ export async function mount(container, ctx = {}) {
     if (isSmallViewport()) ci.blur();
     runCommand(val);
   };
-  q("#mt-go-btn").addEventListener("click", submitCommand);
-  q("#mt-ci").addEventListener("keydown", (e) => {
+  q("#mt-go-btn")?.addEventListener("click", submitCommand);
+  q("#mt-ci")?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
       submitCommand();
@@ -2143,17 +2164,17 @@ export async function mount(container, ctx = {}) {
     }
   });
 
-  q("#mt-mon").addEventListener("click", (e) => {
+  q("#mt-mon")?.addEventListener("click", (e) => {
     const row = e.target.closest("tr[data-s]");
     if (row) openSecurity(row.dataset.s);
   });
 
-  q("#mt-tabs").addEventListener("click", (e) => {
+  q("#mt-tabs")?.addEventListener("click", (e) => {
     const b = e.target.closest("button[data-p]");
     if (b) switchPage(b.dataset.p);
   });
 
-  q("#mt-gr").addEventListener("click", (e) => {
+  q("#mt-gr")?.addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (b && GROUPS[b.textContent]) {
       S.gr = b.textContent;
@@ -2164,7 +2185,7 @@ export async function mount(container, ctx = {}) {
     }
   });
 
-  q("#mt-tf").addEventListener("click", (e) => {
+  q("#mt-tf")?.addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (b && TIMEFRAMES[b.textContent]) {
       S.tf = b.textContent;
@@ -2173,7 +2194,7 @@ export async function mount(container, ctx = {}) {
     }
   });
 
-  q("#mt-ty").addEventListener("click", (e) => {
+  q("#mt-ty")?.addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (b) {
       S.ty = b.textContent;
@@ -2186,7 +2207,7 @@ export async function mount(container, ctx = {}) {
     q(sel)?.addEventListener("input", runBacktest);
   });
 
-  q("#mt-snd").addEventListener("click", (e) => {
+  q("#mt-snd")?.addEventListener("click", (e) => {
     const b = e.currentTarget;
     const nextOn = b.getAttribute("aria-pressed") !== "true";
     if (nextOn) {
@@ -2203,11 +2224,15 @@ export async function mount(container, ctx = {}) {
     b.textContent = nextOn ? "99) Sound on" : "99) Sound off";
   });
 
-  q("#mt-hx").addEventListener("click", () => {
-    q("#mt-help-bg").hidden = true;
+  q("#mt-hx")?.addEventListener("click", () => {
+    const bg = q("#mt-help-bg");
+    if (bg) bg.hidden = true;
   });
-  q("#mt-help-bg").addEventListener("click", (e) => {
-    if (e.target === e.currentTarget) q("#mt-help-bg").hidden = true;
+  q("#mt-help-bg")?.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) {
+      const bg = q("#mt-help-bg");
+      if (bg) bg.hidden = true;
+    }
   });
 
   const chartCv = q("#mt-chart");
@@ -2219,10 +2244,12 @@ export async function mount(container, ctx = {}) {
     S.hover = null;
     drawChart();
   };
-  chartCv.addEventListener("pointermove", onChartPointer);
-  chartCv.addEventListener("pointerdown", onChartPointer);
-  chartCv.addEventListener("pointerleave", onChartLeave);
-  chartCv.addEventListener("pointercancel", onChartLeave);
+  if (chartCv) {
+    chartCv.addEventListener("pointermove", onChartPointer);
+    chartCv.addEventListener("pointerdown", onChartPointer);
+    chartCv.addEventListener("pointerleave", onChartLeave);
+    chartCv.addEventListener("pointercancel", onChartLeave);
+  }
 
   const onKeydown = (e) => {
     if (destroyed) return;
