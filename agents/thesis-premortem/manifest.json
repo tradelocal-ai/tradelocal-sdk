@@ -28,5 +28,5 @@
   "network": false,
   "allowed_hosts": [],
   "ai_execution": false,
-  "description": "Skeptical 3-lens Local Agent (Bull structural conditions, Bear counter-thesis, Risk Manager R-multiple audit) for thesis & local SEC filing pre-mortems with zero buy/sell calls."
+  "description": "Three-lens pre-mortem (Bull, Bear, Risk Manager) that stress-tests trade ideas and SEC filing excerpts before you risk 1R."
 }

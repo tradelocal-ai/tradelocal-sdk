@@ -28,5 +28,5 @@
   "network": false,
   "allowed_hosts": [],
   "ai_execution": false,
-  "description": "100% offline pre-session guardrail Local Agent producing a <160-word checklist from Account Risk Rules headroom, recent session leaks, cached bars, and optional local catalyst pins."
+  "description": "Offline pre-session checklist built from your drawdown headroom, recent session leaks, chart range, and upcoming catalysts."
 }

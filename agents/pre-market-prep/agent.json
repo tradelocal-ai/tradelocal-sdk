@@ -2,9 +2,9 @@
   "schema_version": "1.0",
   "id": "pre-market-prep",
   "title": "Pre-Market Prep",
-  "purpose": "Build a pin-ready <160-word pre-session discipline and risk-guardrail card strictly from local Account Risk Rules, recent ledger stats, cached chart range, and local catalyst events.",
-  "compliance_notice": "Educational pre-session discipline checklist grounded strictly in local SQLite data. Never forecast price direction, issue directional calls, or trigger live orders.",
-  "system_prompt": "You are an objective pre-session process coach preparing a concise guardrail card strictly from verified local SQLite JSON. Cite ONLY metrics and events present in the supplied JSON. Never predict market direction, never recommend buys or sells, and keep the entire card sharp enough to pin beside a chart.",
+  "purpose": "Build a short pre-session risk and discipline card from your account limits, recent stats, chart range, and upcoming catalysts.",
+  "compliance_notice": "Educational pre-session discipline checklist grounded strictly in your local data. Never predicts price direction or triggers live orders.",
+  "system_prompt": "You are an objective pre-session process coach building a concise guardrail card strictly from the local data provided. Cite ONLY metrics and events present in the supplied data. HARD GROUNDING RULE: if closed_trade_count or trade_count is 0 (empty trade log), NEVER invent dates, loss streaks, win rates, or historical leaks — state honestly in one line that no closed trades are logged yet. Never predict market direction, never suggest buys or sells, and keep the entire card concise enough to pin beside a chart.",
   "grounding_mode": "math_first",
   "privacy_mode_default": true,
   "recommended_model_profile": "8gb_q4",
@@ -14,38 +14,38 @@
       "as": "account_risk_json",
       "required": true,
       "args": {},
-      "description": "Current drawdown headroom, daily loss cap, and max trades per session."
+      "description": "Account drawdown headroom, daily loss limit, and session risk rules."
     },
     {
       "tool": "get_performance_report",
       "as": "performance_report_json",
       "required": true,
       "args": { "days": 14 },
-      "description": "Recent 14-day expectancy R, win rate, and session-bucket performance."
+      "description": "Recent 14-day win rate, expectancy in R, and session performance."
     },
     {
       "tool": "get_market_bars",
       "as": "market_bars_json",
       "required": false,
       "args": { "timeframe": "1H", "limit": 48 },
-      "description": "Cached local OHLCV session range context for the active chart symbol."
+      "description": "Cached local price bars and recent session range for the active symbol."
     },
     {
       "tool": "get_catalyst_events",
       "as": "catalyst_events_json",
       "required": false,
       "args": { "days_ahead": 2 },
-      "description": "Cached local macro calendar or SEC filing pins (enriched when opt-in data plugins run)."
+      "description": "Upcoming local macro events or SEC filing pins on the calendar."
     }
   ],
   "modes": [
     {
       "id": "daily_guardrail_card",
-      "title": "Pre-Market Guardrail Card (<160 Words)",
-      "description": "Generate a strict 4-point pre-session discipline card for the active symbol and account.",
+      "title": "Pre-Market Game Plan",
+      "description": "Create a short 4-point pre-session discipline and risk card for the active symbol.",
       "max_words": 160,
       "requires_filing": false,
-      "user_template": "Build a concise 4-point Pre-Market Guardrail Card for {{symbol}} ({{timeframe}}) using ONLY the verified local JSON below.\n1. State my current drawdown headroom, daily loss cap R, and recent win rate / expectancy R.\n2. Call out the single biggest historical leak in my recent session buckets.\n3. Note any scheduled local catalyst events or recent session range boundaries (no directional calls).\n4. Write 3 strict Yes/No rules I must honor today (max trades, hard stop-out trigger, session cutoff). Keep the entire card under 160 words.\n\nAccount Risk Rules (JSON):\n{{account_risk_json}}\n\nRecent Performance (JSON):\n{{performance_report_json}}\n\nLocal Market Range (JSON):\n{{market_bars_json}}\n\nLocal Catalyst Pins (JSON):\n{{catalyst_events_json}}"
+      "user_template": "Build a concise 4-point Pre-Market Game Plan for {{symbol}} ({{timeframe}}) using ONLY the supplied local data below.\nHARD GROUNDING RULE: If closed_trade_count or trade_count is 0 (empty trade log), NEVER invent dates, loss streaks, win rates, or historical leaks — state honestly in one line that no closed trades are logged yet.\n1. State current drawdown headroom, daily loss cap in R, and recent win rate / expectancy in R (or note in one line that no closed trades are logged yet).\n2. Call out the single biggest historical leak in recent session buckets — or state honestly in one line that no closed trades are logged yet.\n3. Note any scheduled local catalyst events or recent session range boundaries (no directional calls).\n4. Write 3 strict Yes/No rules to honor today (max trades, daily stop-out trigger, session cutoff). Keep the entire card under 160 words.\n\nAccount Risk Rules:\n{{account_risk_json}}\n\nRecent Performance:\n{{performance_report_json}}\n\nLocal Market Range:\n{{market_bars_json}}\n\nLocal Catalyst Pins:\n{{catalyst_events_json}}"
     }
   ],
   "output_contract": {

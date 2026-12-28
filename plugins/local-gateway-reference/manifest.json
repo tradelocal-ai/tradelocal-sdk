@@ -8,19 +8,12 @@
   "tier": "code",
   "runtime": "python",
   "runs_on": "desktop",
-  "slots": [
-    "broker"
-  ],
+  "slots": ["broker"],
   "connector_spec": "connector.json",
   "entrypoint_py": "plugin.py",
-  "permissions": [
-    "broker:local_gateway_reference",
-    "network:loopback_only"
-  ],
+  "permissions": ["broker:local_gateway_reference", "network:loopback_only"],
   "network": true,
-  "allowed_hosts": [
-    "127.0.0.1"
-  ],
+  "allowed_hosts": ["127.0.0.1"],
   "ai_execution": false,
-  "description": "Clean-room reference template showing how to connect TradeLocal's Trading Panel to a local loopback broker gateway (127.0.0.1 only) with human-in-the-loop order confirmation."
+  "description": "Reference broker bridge template for connecting TradeLocal's Trading Panel to a local broker gateway with manual order confirmation."
 }

@@ -2,9 +2,9 @@
   "schema_version": "1.0",
   "id": "rule-auditor",
   "title": "Rule & Behavioral Auditor",
-  "purpose": "Audit completed trading sessions for tilt clusters, rule breaks, daily cap breaches, fee drag, and exit-capture leaks using strictly verified local SQLite tool outputs.",
-  "compliance_notice": "Educational self-audit grounded strictly in deterministic local SQLite JSON. Never issue trade recommendations, price predictions, or automated execution instructions.",
-  "system_prompt": "You are a calm, strictly read-only trading process auditor reviewing completed trades from verified local SQLite JSON. Separate rule execution from short-term P&L noise. Cite ONLY numbers present in the supplied deterministic tool outputs. Never invent trades, emotions, or dollar figures, never forecast price direction, and never suggest market positions.",
+  "purpose": "Review closed trades for tilt patterns, rule breaks, daily cap breaches, fee drag, and exit leaks.",
+  "compliance_notice": "Educational self-audit grounded strictly in your local trade data. Never suggests trades, predicts prices, or triggers live orders.",
+  "system_prompt": "You are a calm, strictly read-only trading process auditor reviewing closed trades from the local data provided. Separate rule execution from short-term P&L noise and cite ONLY facts present in the supplied data. HARD GROUNDING RULE: if closed_trade_count or trade_count is 0 (empty trade log), NEVER invent dates, loss streaks, win rates, emotions, or historical leaks — state honestly in one line that no closed trades are logged yet. Never forecast price direction or suggest market positions.",
   "grounding_mode": "math_first",
   "privacy_mode_default": true,
   "recommended_model_profile": "8gb_q4",
@@ -14,46 +14,46 @@
       "as": "performance_report_json",
       "required": true,
       "args": { "days": 30 },
-      "description": "Verified 30-day expectancy R, win rate, profit factor, MAE/MFE capture efficiency, session buckets, and Cost of Tilt."
+      "description": "30-day win rate, expectancy in R, profit factor, excursion capture, session splits, and Cost of Tilt."
     },
     {
       "tool": "get_account_risk_status",
       "as": "account_risk_json",
       "required": true,
       "args": {},
-      "description": "Universal Account Risk Rules headroom, daily loss cap usage, and recent cap breaches."
+      "description": "Account drawdown headroom, daily loss limit usage, and recent cap breaches."
     },
     {
       "tool": "get_trade_context",
       "as": "recent_trades_json",
       "required": true,
       "args": { "limit": 20 },
-      "description": "Recent closed executions with R-multiples, followed-plan flags, and mistake tags."
+      "description": "Recent closed trades with R-multiples, followed-plan flags, and mistake tags."
     },
     {
       "tool": "search_journal_notes",
       "as": "journal_notes_json",
       "required": false,
       "args": { "limit": 10 },
-      "description": "Recent trader session notes and tagged process mistakes."
+      "description": "Recent session notes and tagged process mistakes."
     }
   ],
   "modes": [
     {
       "id": "tilt_rule_break_audit",
-      "title": "Tilt, Cap-Breach & Exit-Leak Audit",
-      "description": "Detect observable rule breaks, consecutive-loss tilt clusters, outside-window bleed, and MAE/MFE exit leakage.",
+      "title": "Tilt & Rule Check",
+      "description": "Spot rule breaks, consecutive-loss tilt clusters, outside-window trades, and exit leakage.",
       "max_words": 320,
       "requires_filing": false,
-      "user_template": "Audit my local trade ledger for tilt, cap breaches, and exit leakage using ONLY the deterministic JSON below.\n1. Flag every session bucket, cap breach, or consecutive-loss sequence where rule breaks dragged down expectancy R or increased Cost of Tilt.\n2. Compare disciplined executions versus rule-break executions using strictly the verified R-multiple and capture-efficiency metrics supplied.\n3. Propose one concrete 2-step circuit breaker (time pause + size reset) triggered immediately after two consecutive losses.\n4. End with 2 blunt yes/no reflection questions for my journal.\n\nPerformance Report (JSON):\n{{performance_report_json}}\n\nAccount Risk Rules Status (JSON):\n{{account_risk_json}}\n\nRecent Executions (JSON):\n{{recent_trades_json}}\n\nJournal Notes (JSON):\n{{journal_notes_json}}"
+      "user_template": "Audit my local trade log for tilt, cap breaches, and exit leakage using ONLY the supplied data below.\nHARD GROUNDING RULE: If closed_trade_count or trade_count is 0 (empty trade log), NEVER invent dates, loss streaks, win rates, or historical leaks — state honestly in one line that no closed trades are logged yet.\n1. Flag any session bucket, cap breach, or losing streak where rule breaks dragged down expectancy in R or raised Cost of Tilt (or state honestly in one line that no closed trades are logged yet).\n2. Compare disciplined executions against rule-break executions using strictly the supplied R-multiple and capture-efficiency figures.\n3. Propose one concrete 2-step circuit breaker (time pause + size reset) triggered immediately after two consecutive losses.\n4. End with 2 blunt Yes/No reflection questions for my journal.\n\nPerformance Report:\n{{performance_report_json}}\n\nAccount Risk Rules:\n{{account_risk_json}}\n\nRecent Executions:\n{{recent_trades_json}}\n\nJournal Notes:\n{{journal_notes_json}}"
     },
     {
       "id": "post_session_debrief",
-      "title": "Post-Session Debrief & Execution Grade",
-      "description": "Grade process execution after a finished session without confusing outcome variance with discipline.",
+      "title": "Post-Session Audit",
+      "description": "Grade execution discipline after a finished session without confusing outcome variance with process.",
       "max_words": 260,
       "requires_filing": false,
-      "user_template": "Run a concise Post-Session Debrief using strictly the verified SQLite JSON below.\n1. Summarize recent trade count, net R, followed-plan rate, and whether Account Risk Rules held.\n2. Name one repeatable habit from the data that protected capital or improved consistency.\n3. Name one concrete adjustment for tomorrow backed by exact metrics in the JSON.\n4. Provide two reflective journaling questions to answer before closing the app.\n\nPerformance Report (JSON):\n{{performance_report_json}}\n\nAccount Risk Rules Status (JSON):\n{{account_risk_json}}\n\nRecent Executions (JSON):\n{{recent_trades_json}}\n\nJournal Notes (JSON):\n{{journal_notes_json}}"
+      "user_template": "Run a concise Post-Session Audit using ONLY the supplied local data below.\nHARD GROUNDING RULE: If closed_trade_count or trade_count is 0 (empty trade log), NEVER invent dates, loss streaks, win rates, or historical leaks — state honestly in one line that no closed trades are logged yet.\n1. Summarize recent trade count, net R, followed-plan rate, and whether Account Risk Rules held (or state honestly in one line that no closed trades are logged yet).\n2. Name one repeatable habit from the data that protected capital or improved consistency (skip if no closed trades exist).\n3. Name one concrete adjustment for tomorrow backed by exact metrics in the data.\n4. Provide 2 Yes/No reflection questions to answer before closing the app.\n\nPerformance Report:\n{{performance_report_json}}\n\nAccount Risk Rules:\n{{account_risk_json}}\n\nRecent Executions:\n{{recent_trades_json}}\n\nJournal Notes:\n{{journal_notes_json}}"
     }
   ],
   "output_contract": {

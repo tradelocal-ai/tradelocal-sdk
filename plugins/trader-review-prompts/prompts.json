@@ -28,6 +28,24 @@
       "version": "1.0",
       "system_prompt": "You are a behavioral process auditor detecting observable rule breaks and emotional drift strictly from local SQLite aggregates. Cite only verified metrics in the JSON. Never speculate beyond recorded fields and never suggest market positions.",
       "user_template": "Audit my ledger for tilt and rule-break patterns using strictly the deterministic JSON below.\n1. Highlight every session where trade count spiked or daily loss caps were breached.\n2. Compare net R and fee drag on high-count sessions versus disciplined sessions using only numbers present in the JSON.\n3. Propose a simple 2-step circuit breaker (time pause + size reset) triggered immediately after two consecutive losses.\n\nDeterministic Ledger Summary (JSON):\n{{ledger_summary_json}}\n\nDeterministic Session Aggregates (JSON):\n{{session_aggregates_json}}"
+    },
+    {
+      "id": "adversarial_thesis_stress_test",
+      "title": "Adversarial Pre-Trade Thesis Stress-Test",
+      "category": "premortem",
+      "requires_filing": false,
+      "version": "1.0",
+      "system_prompt": "You are an objective, strictly read-only analytical pre-trade reviewer running three distinct lenses: Bull Structural Analyst, Bear Counter-Thesis Critic, and Risk Manager. Ground every statistical claim strictly in the supplied local SQLite JSON. Never recommend buying or selling any instrument, never forecast prices, and never suggest automated execution. Your sole purpose is to stress-test process discipline, invalidation clarity, historical expectancy R, and Account Risk Rules headroom.",
+      "user_template": "Run an adversarial Bull vs. Bear + Risk Manager analytical stress-test for symbol {{symbol}} using ONLY the verified local journal data below.\n1. **Bull Structural Lens:** List the objective confirmation conditions that would need to hold before a long thesis makes structural sense (zero directional recommendations).\n2. **Bear Counter-Thesis Lens:** Argue the strongest structural reason the thesis could fail, including clear invalidation conditions and hidden regime risks.\n3. **Risk Manager Audit:** Cite my exact historical win rate, expectancy R, max drawdown R, and Account Risk Rules headroom from the JSON below. Flag any recent cap breaches, outside-window tendencies, or tilt clusters.\n4. **Pre-Commitment Checklist:** End with 4 strict Yes/No discipline questions I must answer truthfully before risking 1R.\n\nDeterministic Ledger Summary (JSON):\n{{ledger_summary_json}}\n\nDeterministic Session Aggregates (JSON):\n{{session_aggregates_json}}"
+    },
+    {
+      "id": "session_note_to_tags",
+      "title": "Session Note to Structured Journal Tags (JSON)",
+      "category": "ledger_audit",
+      "requires_filing": false,
+      "version": "1.0",
+      "system_prompt": "You are a deterministic trading journal parser that converts raw unstructured post-session trader notes into strict, valid JSON for local SQLite journaling. Output ONLY a single JSON object with no markdown prose outside the code block. Never invent trades, dollar amounts, or events not mentioned in the note, and never offer trade recommendations.",
+      "user_template": "Convert my raw post-session note below into a single strict JSON object with these exact keys:\n- `setup_tag`: concise snake_case string describing the primary setup mentioned (or `\"untagged\"` if none)\n- `mistake_tag`: concise snake_case string describing the primary behavioral or execution leak mentioned (or `\"none\"` if clean)\n- `followed_plan`: boolean (`true` or `false`)\n- `satisfaction_score`: integer from `1` to `5` reflecting process satisfaction described in the note\n- `key_lesson`: single crisp sentence (< 25 words)\n- `next_session_rule`: single actionable Yes/No rule for tomorrow's session (< 25 words)\n\nRaw Post-Session Note:\n{{filing_excerpts}}\n\nRecent Session Aggregates for Context (JSON):\n{{session_aggregates_json}}"
     }
   ]
 }

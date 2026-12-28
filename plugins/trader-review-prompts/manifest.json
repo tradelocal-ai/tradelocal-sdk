@@ -8,15 +8,11 @@
   "tier": "declarative",
   "runtime": "declarative",
   "runs_on": "desktop",
-  "slots": [
-    "ai_pack"
-  ],
+  "slots": ["ai_pack"],
   "prompt_spec": "prompts.json",
-  "permissions": [
-    "read:ledger_readonly"
-  ],
+  "permissions": ["read:ledger_readonly"],
   "network": false,
   "allowed_hosts": [],
   "ai_execution": false,
-  "description": "3 grounded local-AI review templates (Pre-Market Game Plan, Post-Session Debrief, Tilt & Rule-Break Check) powered strictly by your local SQLite trade ledger."
+  "description": "5 built-in review prompts for pre-market prep, session debriefs, tilt checks, thesis stress tests, and quick trade tagging."
 }

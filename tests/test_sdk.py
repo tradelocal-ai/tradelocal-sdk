@@ -1460,4 +1460,83 @@ plot(slow, title="Slow", color=color.blue)
     assert test_plugin(out_dir)["passed"] is True
 
 
+def test_eleven_canonical_sockets_starters_ai_execution_false_and_tradelocal_parity() -> None:
+    import pytest
+
+    expected_11 = {
+        "indicator",
+        "panel",
+        "data",
+        "broker",
+        "agent",
+        "alert",
+        "strategy",
+        "scanner",
+        "grader",
+        "chart_tool",
+        "pack",
+    }
+    assert set(CANONICAL_PLUGIN_SOCKETS) == expected_11
+
+    starters = [
+        *(p for p in sorted(PLUGINS_DIR.iterdir()) if p.is_dir() and (p / "manifest.json").is_file()),
+        *(p for p in sorted(AGENTS_DIR.iterdir()) if p.is_dir() and (p / "manifest.json").is_file()),
+    ]
+    covered: dict[str, list[str]] = {sock: [] for sock in expected_11}
+    for sdir in starters:
+        manifest = json.loads((sdir / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest.get("ai_execution") is False, f"{sdir.name} must enforce ai_execution: false"
+        assert validate_plugin(sdir)["passed"] is True, f"{sdir.name} failed validate_plugin"
+        assert test_plugin(sdir)["passed"] is True, f"{sdir.name} failed test_plugin"
+        for raw_slot in manifest.get("slots", []):
+            norm = normalize_socket_slot(raw_slot)
+            if norm in covered:
+                covered[norm].append(sdir.name)
+
+    missing_sockets = [sock for sock, owners in covered.items() if not owners]
+    assert missing_sockets == [], f"Missing runnable SDK starters for canonical sockets: {missing_sockets}"
+
+    tradelocal_root = SDK_ROOT.parent / "tradelocal"
+    if not tradelocal_root.is_dir():
+        pytest.skip("Sibling tradelocal repository not present on disk (standalone CI run)")
+
+    shared_pairs: list[tuple[Path, Path]] = [
+        *((AGENTS_DIR / slug, tradelocal_root / "plugins" / slug) for slug in ("rule-auditor", "pre-market-prep", "thesis-premortem")),
+        *(
+            (PLUGINS_DIR / slug, tradelocal_root / "plugins" / slug)
+            for slug in (
+                "tradelocal-news-calendar",
+                "tradelocal-edgar-events",
+                "trader-review-prompts",
+                "ema-ribbon-study",
+                "session-levels-lite",
+                "broker-ibkr",
+                "broker-ninjatrader",
+                "broker-projectx",
+                "broker-schwab",
+                "broker-tradingview",
+                "broker-tradovate",
+                "ema-crossover-atr-strategy",
+                "momentum-regime-scanner",
+                "watchlist-ema-rsi-alert",
+                "revenge-risk-and-grade-rule",
+                "multi-target-1r-and-avwap-tool",
+                "obsidian-london-orb-pack",
+            )
+        ),
+        *(
+            (PLUGINS_DIR / slug, tradelocal_root / "plugins_store" / "packages" / slug)
+            for slug in ("local-gateway-reference", "example-tet-data-provider", "options-heatmap-gex", "market-terminal")
+        ),
+    ]
+    for sdk_dir, core_dir in shared_pairs:
+        assert sdk_dir.is_dir() and core_dir.is_dir(), f"Missing pair: {sdk_dir} <-> {core_dir}"
+        sdk_files = sorted(p.relative_to(sdk_dir).as_posix() for p in sdk_dir.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+        core_files = sorted(p.relative_to(core_dir).as_posix() for p in core_dir.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+        assert sdk_files == core_files, f"File tree mismatch for {sdk_dir.name}"
+        for rel in sdk_files:
+            assert (sdk_dir / rel).read_bytes() == (core_dir / rel).read_bytes(), f"Drift in {sdk_dir.name}/{rel}"
+
+
+
 

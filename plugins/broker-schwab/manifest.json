@@ -6,16 +6,11 @@
   "author": "TradeLocal.ai",
   "license": "MIT",
   "tier": "declarative",
-  "slots": [
-    "broker_csv_adapter"
-  ],
+  "slots": ["broker_csv_adapter"],
   "entrypoint_py": null,
   "entrypoint_ui": null,
   "adapter_spec": "adapter.json",
-  "permissions": [
-    "read:csv",
-    "write:local_trades"
-  ],
+  "permissions": ["read:csv", "write:local_trades"],
   "network": false,
   "allowed_hosts": [],
   "ai_execution": false,

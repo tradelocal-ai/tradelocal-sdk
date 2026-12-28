@@ -28,5 +28,5 @@
   "network": false,
   "allowed_hosts": [],
   "ai_execution": false,
-  "description": "100% offline math-first Local Agent auditing Cost of Tilt, daily cap breaches, MAE/MFE exit leaks, fee drag, and post-session rule adherence strictly from local SQLite JSON."
+  "description": "Offline trade auditor that spots tilt patterns, daily cap breaches, exit leaks, fee drag, and rule breaks."
 }

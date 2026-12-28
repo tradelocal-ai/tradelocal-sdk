@@ -6,22 +6,19 @@
   "author": "TradeLocal.ai",
   "license": "MIT",
   "tier": "code",
-  "slots": [
-    "event_source"
-  ],
+  "slots": ["event_source"],
   "entrypoint_py": "plugin.py",
   "entrypoint_ui": null,
-  "permissions": [
-    "network:public_rss_feeds",
-    "write:local_chart_events"
-  ],
+  "permissions": ["network:public_rss_feeds", "write:local_chart_events"],
   "network": true,
   "allowed_hosts": [
     "www.federalreserve.gov",
     "www.sec.gov",
     "www.myfxbook.com",
-    "www.coindesk.com"
+    "www.coindesk.com",
+    "api.stlouisfed.org",
+    "public.api.bsky.app"
   ],
   "ai_execution": false,
-  "description": "Zero-key official RSS news and economic calendar events (Federal Reserve, SEC Press Releases, Myfxbook Economic Calendar, CoinDesk) plotted directly on charts. Strictly gated by Airplane Mode."
+  "description": "Plot official macro calendar releases and market news headlines directly on your chart timeline (respects Airplane Mode)."
 }

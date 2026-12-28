@@ -8,15 +8,11 @@
   "tier": "code",
   "runtime": "js",
   "runs_on": "web_desktop",
-  "slots": [
-    "indicator"
-  ],
+  "slots": ["indicator"],
   "entrypoint_indicator": "indicator.js",
-  "permissions": [
-    "read:chart_bars"
-  ],
+  "permissions": ["read:chart_bars"],
   "network": false,
   "allowed_hosts": [],
   "ai_execution": false,
-  "description": "Universal JavaScript 9 / 21 / 50 Exponential Moving Average ribbon with trend-stack shift markers. Runs identically on Web Charts and Desktop with zero network calls."
+  "description": "9 / 21 / 50 EMA ribbon with trend-shift markers."
 }
