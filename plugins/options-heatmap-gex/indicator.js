@@ -16,6 +16,9 @@ export const meta = {
     showTopVol: 1,
     showGammaBand: 1,
     showExpectedMove: 1,
+    showStrikeOi: 1,
+    showIvCandles: 0,
+    showSkewSubpane: 0,
   },
 };
 
@@ -93,6 +96,70 @@ export function compute(bars, params = {}, ctx = {}) {
   }
 
   const showExpectedMove = Number(params.showExpectedMove ?? 1) !== 0;
+  const showStrikeOi = Number(params.showStrikeOi ?? 1) !== 0;
+  const showIvCandles = Number(params.showIvCandles ?? 0) !== 0;
+  const showSkewSubpane = Number(params.showSkewSubpane ?? 0) !== 0;
+
+  let barColors = [];
+  if (showIvCandles && bars.length >= 12) {
+    const win = 16;
+    const rvSeries = [];
+    for (let i = 0; i < bars.length; i += 1) {
+      if (i < win) {
+        rvSeries.push(null);
+        continue;
+      }
+      let sumSq = 0;
+      let cnt = 0;
+      for (let j = i - win + 1; j <= i; j += 1) {
+        const prevC = Number(bars[j - 1]?.close);
+        const curC = Number(bars[j]?.close);
+        if (prevC > 0 && curC > 0) {
+          const r = Math.log(curC / prevC);
+          sumSq += r * r;
+          cnt += 1;
+        }
+      }
+      rvSeries.push(cnt > 2 ? Math.sqrt((sumSq / cnt) * 365 * 6) : null);
+    }
+    const validRvs = rvSeries.filter((v) => v !== null).sort((a, b) => a - b);
+    if (validRvs.length >= 4) {
+      const p25 = validRvs[Math.floor(validRvs.length * 0.25)];
+      const p75 = validRvs[Math.floor(validRvs.length * 0.75)];
+      const p90 = validRvs[Math.floor(validRvs.length * 0.90)];
+      for (let i = 0; i < bars.length; i += 1) {
+        const v = rvSeries[i];
+        if (v === null) continue;
+        let color = "#6AB070";
+        if (v >= p90) color = "#CE6D51";
+        else if (v >= p75) color = "#E5C983";
+        else if (v <= p25) color = "#88D0F5";
+        barColors.push({ time: Number(bars[i].time), color });
+      }
+    }
+  }
+
+  let subpaneData = null;
+  if (showSkewSubpane && bars.length) {
+    const atmIvPct = Number(levels?.atmIv || levels?.expectedMove?.atmIv || 0) * 100;
+    const rrVal = Number(levels?.skew25dRr);
+    const rrSeries = [];
+    const baseRr = Number.isFinite(rrVal) ? rrVal : -3.5;
+    for (let i = 0; i < bars.length; i += 1) {
+      const prevC = Number(bars[Math.max(0, i - 1)]?.close || bars[i]?.close || 1);
+      const curC = Number(bars[i]?.close || prevC);
+      const drift = prevC > 0 ? ((curC - prevC) / prevC) * 40 : 0;
+      rrSeries.push(Number((baseRr + drift).toFixed(2)));
+    }
+    const atmTxt = atmIvPct > 0 ? `ATM IV ${atmIvPct.toFixed(1)}%` : "Options Skew";
+    const rrTxt = Number.isFinite(rrVal) ? `25D RR ${rrVal >= 0 ? "+" : ""}${rrVal.toFixed(1)}` : "25D RR";
+    subpaneData = {
+      id: "options_skew_strip",
+      title: `${atmTxt} · ${rrTxt}`,
+      zeroLine: 0,
+      series: [{ name: "25D RR", color: "#E5C983", lineWidth: 1.4, values: rrSeries }],
+    };
+  }
 
   if (!levels || typeof levels !== "object") {
     const firstTime = Number(bars[Math.max(0, bars.length - 80)]?.time || bars[0]?.time || 0);
@@ -137,6 +204,9 @@ export function compute(bars, params = {}, ctx = {}) {
       ],
       zones: estZones,
       summary: estSummary,
+      sideHistograms: [],
+      barColors,
+      subpaneData,
     };
   }
 
@@ -308,5 +378,28 @@ export function compute(bars, params = {}, ctx = {}) {
     });
   }
 
-  return { lines, zones, summary };
+  const sideHistograms = [];
+  if (showStrikeOi && Array.isArray(levels.strikeOi)) {
+    for (const row of levels.strikeOi.slice(0, 120)) {
+      if (!row) continue;
+      const price = Number(row.strike);
+      if (!isPlausible(price)) continue;
+      sideHistograms.push({
+        price,
+        callValue: Math.max(0, Number(row.callOi || 0)),
+        putValue: Math.max(0, Number(row.putOi || 0)),
+      });
+    }
+  }
+
+  if (Number.isFinite(Number(levels.skew25dRr))) {
+    const rr = Number(levels.skew25dRr);
+    summary.push({
+      label: "25D RR",
+      value: `${rr >= 0 ? "+" : ""}${rr.toFixed(1)}`,
+      color: rr >= 0 ? "#6AB070" : "#CE6D51",
+    });
+  }
+
+  return { lines, zones, summary, sideHistograms, barColors, subpaneData };
 }

@@ -31,18 +31,29 @@ DEFAULT_FEEDS: tuple[dict[str, str], ...] = (
         "category": "economic",
     },
     {
+        "name": "Economic Calendar",
+        "url": "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+        "category": "economic",
+        "kind": "ff_calendar_json",
+    },
+    {
         "name": "SEC Press",
         "url": "https://www.sec.gov/news/pressreleases.rss",
         "category": "news",
     },
     {
-        "name": "Economic Calendar",
-        "url": "https://www.myfxbook.com/rss/forex-economic-calendar-event",
-        "category": "economic",
+        "name": "WSJ Markets",
+        "url": "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain",
+        "category": "news",
     },
     {
-        "name": "CoinDesk",
-        "url": "https://www.coindesk.com/arc/outboundfeeds/rss/",
+        "name": "FXStreet",
+        "url": "https://www.fxstreet.com/rss/news",
+        "category": "news",
+    },
+    {
+        "name": "The Block",
+        "url": "https://www.theblock.co/rss.xml",
         "category": "news",
     },
 )
@@ -50,14 +61,10 @@ DEFAULT_FEEDS: tuple[dict[str, str], ...] = (
 BLUESKY_FEED_ENDPOINT = "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed"
 
 BLUESKY_NEWSROOMS: tuple[dict[str, str], ...] = (
+    {"name": "Bloomberg", "actor": "bloomberg.com", "category": "news"},
     {"name": "Reuters", "actor": "reuters.com", "category": "news"},
-    {"name": "CNBC", "actor": "cnbc.com", "category": "news"},
-    {"name": "MarketWatch", "actor": "marketwatch.com", "category": "news"},
     {"name": "WSJ", "actor": "wsj.com", "category": "news"},
-    {"name": "AP News", "actor": "apnews.com", "category": "news"},
-    {"name": "TechCrunch", "actor": "techcrunch.com", "category": "news"},
-    {"name": "Business Insider", "actor": "businessinsider.com", "category": "news"},
-    {"name": "Axios", "actor": "axios.com", "category": "news"},
+    {"name": "CNBC", "actor": "cnbc.com", "category": "news"},
 )
 
 FRED_RELEASES_DATES_URL = "https://api.stlouisfed.org/fred/releases/dates"
@@ -596,7 +603,7 @@ def extract_raw(query: dict[str, Any], ctx: Any) -> list[dict[str, Any]]:
             raw_bytes = ctx.http_get(f["url"], headers=headers, timeout=10.0)
             raw_items.append(
                 {
-                    "kind": "rss_xml",
+                    "kind": str(f.get("kind") or "rss_xml"),
                     "source_name": f["name"],
                     "source_url": f["url"],
                     "default_category": f["category"],
@@ -819,6 +826,55 @@ def normalize_records(
                     )
                 except Exception:
                     parsed_events = []
+        elif kind == "ff_calendar_json":
+            payload_bytes = item.get("payload_bytes")
+            if isinstance(payload_bytes, (bytes, bytearray)):
+                try:
+                    rows = json.loads(bytes(payload_bytes).decode("utf-8", errors="replace"))
+                except Exception:
+                    rows = []
+            elif isinstance(payload_bytes, str):
+                try:
+                    rows = json.loads(payload_bytes)
+                except Exception:
+                    rows = []
+            else:
+                rows = []
+            if isinstance(rows, list):
+                for rec in rows:
+                    if not isinstance(rec, dict):
+                        continue
+                    t_str = _strip_html(str(rec.get("title") or ""), 180)
+                    if not t_str:
+                        continue
+                    ccy = str(rec.get("country") or "").strip().upper()[:6]
+                    imp_raw = str(rec.get("impact") or "").strip().lower()
+                    if imp_raw == "holiday" and ccy != "USD":
+                        continue
+                    imp = "high" if imp_raw == "high" else ("medium" if imp_raw == "medium" else "low")
+                    ts_u = _parse_feed_ts(str(rec.get("date") or ""))
+                    fc = _strip_html(str(rec.get("forecast") or ""), 40)
+                    pr = _strip_html(str(rec.get("previous") or ""), 40)
+                    ac = _strip_html(str(rec.get("actual") or ""), 40)
+                    meta_obj = {k: v for k, v in (("currency", ccy), ("actual", ac), ("forecast", fc), ("prior", pr)) if v}
+                    disp = f"{ccy} {t_str}" if (ccy and not t_str.upper().startswith(ccy)) else t_str
+                    parsed_events.append(
+                        {
+                            "id": "ffcal-" + hashlib.sha256(f"{ccy}|{ts_u}|{t_str}".encode("utf-8")).hexdigest()[:14],
+                            "symbol": "*",
+                            "category": "economic",
+                            "impact": imp,
+                            "title": disp[:220],
+                            "summary": " · ".join(
+                                p for p in (f"{ccy} {imp.upper()} Impact" if ccy else "", f"Actual: {ac}" if ac else "", f"Forecast: {fc}" if fc else "", f"Prior: {pr}" if pr else "") if p
+                            ) or "Scheduled economic release.",
+                            "source_name": str(item.get("source_name") or "Economic Calendar"),
+                            "source_url": "https://www.forexfactory.com/calendar",
+                            "badge": "!" if imp == "high" else "M",
+                            "event_ts_utc": ts_u,
+                            "meta": meta_obj,
+                        }
+                    )
         elif kind == "bluesky_json":
             payload_data = item.get("payload_bytes")
             if payload_data is None:

@@ -70,8 +70,19 @@ function fmtExpShort(iso) {
 }
 
 function normSymbol(raw) {
-  const s = String(raw || "").trim().toUpperCase().replace(/^\^/, "");
+  let s = String(raw || "").trim().toUpperCase().replace(/^\^/, "");
   if (!s) return "BTC-USD";
+  if (s.startsWith("OPT:")) {
+    const inst = s.slice(4);
+    const mCrypto = inst.match(/^([A-Z0-9]+)-(?:\d{1,2}[A-Z]{3}\d{2}|USD(?:_UM)?-\d{6})-/);
+    if (mCrypto) {
+      s = mCrypto[1];
+    } else {
+      const mOcc = inst.match(/^([A-Z.]{1,6})\d{6}[CP]\d{8}$/);
+      if (mOcc) s = mOcc[1];
+      else s = inst.split("-")[0] || s;
+    }
+  }
   if (s === "BTC" || s === "BTCUSD" || s === "BTCUSDT" || s === "XBT") return "BTC-USD";
   if (s === "ETH" || s === "ETHUSD" || s === "ETHUSDT") return "ETH-USD";
   if (s === "SOL" || s === "SOLUSD" || s === "SOLUSDT") return "SOL-USD";
@@ -98,6 +109,26 @@ function bsGamma(spot, strike, expIso, iv) {
   const d1 = (Math.log(spot / strike) + (0.045 + 0.5 * sigma * sigma) * tYr) / (sigma * st);
   const pdf = Math.exp(-0.5 * d1 * d1) / Math.sqrt(2 * Math.PI);
   return pdf / (spot * sigma * st);
+}
+
+const OPT_MONTH_CODE = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+
+function formatOptionInstrument(symbol, expIso, strike, side) {
+  const und = normSymbol(symbol).replace(/-USD$/, "");
+  const cp = String(side || "call").toLowerCase().startsWith("p") ? "P" : "C";
+  const parts = String(expIso || "").slice(0, 10).split("-");
+  if (["BTC", "ETH", "SOL"].includes(und) && parts.length === 3) {
+    const yy = parts[0].slice(2);
+    const mon = OPT_MONTH_CODE[Math.max(0, Number(parts[1]) - 1)] || "JAN";
+    const dd = String(Number(parts[2]) || 1);
+    const kStr = Math.abs(Number(strike) - Math.round(Number(strike))) < 1e-6 ? String(Math.round(Number(strike))) : String(strike);
+    return `${und}-${dd}${mon}${yy}-${kStr}-${cp}`;
+  }
+  if (parts.length === 3) {
+    const occK = String(Math.round(Number(strike || 0) * 1000)).padStart(8, "0");
+    return `${und}${parts[0].slice(2)}${parts[1]}${parts[2]}${cp}${occK}`;
+  }
+  return `${und}-${strike}-${cp}`;
 }
 
 const BASIS_CASH_SPECS = {
@@ -229,11 +260,13 @@ export function computeOptionsAnalytics(
   for (const exp of exps) {
     const dte = expDteMap.get(exp) || 7;
     const expContracts = list.filter((c) => String(c?.expiration || "").slice(0, 10) === exp && Number(c?.strike) > 0);
-    const withIv = expContracts
+    const sortedIv = expContracts
       .map((c) => ({ c, iv: normIvDecimal(c.iv), dist: Math.abs(Number(c.strike) - refSpot) }))
       .filter((x) => x.iv !== null && x.iv > 0)
-      .sort((a, b) => a.dist - b.dist)
-      .slice(0, 4);
+      .sort((a, b) => a.dist - b.dist);
+    const minD = sortedIv.length ? sortedIv[0].dist : 0;
+    const atmBand = sortedIv.filter((x) => x.dist <= minD + Math.max(refSpot * 0.005, 1e-6));
+    const withIv = atmBand.length ? atmBand.slice(0, 4) : sortedIv.slice(0, 4);
 
     let atmIv = 0;
     if (withIv.length && refSpot > 0) {
@@ -300,6 +333,50 @@ export function computeOptionsAnalytics(
     const upper = refSpot + moveUsd;
     const lower = Math.max(0, refSpot - moveUsd);
 
+    const interpDelta = (wantSide, targetDelta) => {
+      const pts = [];
+      for (const c of expContracts) {
+        if (sideOf(c) !== wantSide) continue;
+        const iv = normIvDecimal(c.iv);
+        if (iv === null) continue;
+        let dVal = Number(c.delta);
+        if (!Number.isFinite(dVal) || Math.abs(dVal) < 1e-6) {
+          const k = Number(c.strike);
+          if (refSpot > 0 && k > 0) {
+            const tYr = Math.max(dte / 365.25, 1 / 3650);
+            const st = Math.sqrt(tYr);
+            const d1 = (Math.log(refSpot / k) + (0.045 + 0.5 * iv * iv) * tYr) / (iv * st);
+            const cdf = 0.5 * (1 + erfApprox(d1 / Math.SQRT2));
+            dVal = wantSide === "call" ? cdf : cdf - 1;
+          }
+        }
+        if (!Number.isFinite(dVal)) continue;
+        if (wantSide === "put" && dVal > 0) dVal = -dVal;
+        if (Math.abs(dVal) < 0.02 || Math.abs(dVal) > 0.98) continue;
+        pts.push({ d: dVal, iv });
+      }
+      if (!pts.length) return null;
+      pts.sort((a, b) => a.d - b.d);
+      for (let idx = 0; idx < pts.length - 1; idx += 1) {
+        const p0 = pts[idx];
+        const p1 = pts[idx + 1];
+        if ((p0.d <= targetDelta && targetDelta <= p1.d) || (p1.d <= targetDelta && targetDelta <= p0.d)) {
+          const sp = p1.d - p0.d;
+          if (Math.abs(sp) < 1e-6) return (p0.iv + p1.iv) * 0.5;
+          return p0.iv + ((targetDelta - p0.d) / sp) * (p1.iv - p0.iv);
+        }
+      }
+      let best = pts[0];
+      for (const p of pts) {
+        if (Math.abs(p.d - targetDelta) < Math.abs(best.d - targetDelta)) best = p;
+      }
+      return Math.abs(best.d - targetDelta) <= 0.25 ? best.iv : null;
+    };
+    const iv25c = interpDelta("call", 0.25);
+    const iv25p = interpDelta("put", -0.25);
+    const rr25d = iv25c !== null && iv25p !== null ? Number(((iv25c - iv25p) * 100).toFixed(2)) : null;
+    const bf25d = iv25c !== null && iv25p !== null && atmIv > 0 ? Number(((0.5 * (iv25c + iv25p) - atmIv) * 100).toFixed(2)) : null;
+
     iv_term_structure.push({
       expiration: exp,
       dte: Number(dte.toFixed(2)),
@@ -309,6 +386,10 @@ export function computeOptionsAnalytics(
       upper_1sigma: round4(upper),
       lower_1sigma: round4(lower),
       straddle_mid: round4(straddleMid),
+      iv_25c: iv25c !== null ? round4(iv25c) : null,
+      iv_25p: iv25p !== null ? round4(iv25p) : null,
+      rr_25d: rr25d,
+      bf_25d: bf25d,
     });
   }
 
@@ -455,9 +536,30 @@ export function computeOptionsAnalytics(
     };
   }
 
+  const skew_term_structure = iv_term_structure.map((t) => ({
+    expiration: t.expiration,
+    dte: t.dte,
+    atm_iv: t.atm_iv,
+    iv_25c: t.iv_25c ?? null,
+    iv_25p: t.iv_25p ?? null,
+    rr_25d: t.rr_25d ?? null,
+    bf_25d: t.bf_25d ?? null,
+  }));
+
   return {
     active_expiration: activeExp,
     skew_25d_pct,
+    iv_25c: activeTerm?.iv_25c ?? (bestCall25 !== null ? round4(bestCall25) : null),
+    iv_25p: activeTerm?.iv_25p ?? (bestPut25 !== null ? round4(bestPut25) : null),
+    skew_25d_rr:
+      activeTerm?.rr_25d ??
+      (bestCall25 !== null && bestPut25 !== null ? Number(((bestCall25 - bestPut25) * 100).toFixed(2)) : null),
+    butterfly_25d:
+      activeTerm?.bf_25d ??
+      (bestCall25 !== null && bestPut25 !== null && activeTerm?.atm_iv > 0
+        ? Number(((0.5 * (bestCall25 + bestPut25) - activeTerm.atm_iv) * 100).toFixed(2))
+        : null),
+    skew_term_structure,
     iv_smile,
     iv_term_structure,
     expected_move,
@@ -906,8 +1008,25 @@ function computeChainAnalytics(chain, filters) {
     maxCallVal: maxCallVal || 1,
     maxPutVal: maxPutVal || 1,
     maxAbsGex: maxAbsGex || 1,
+    strikeOi: strikeRows.map((r) => ({
+      strike: r.strike,
+      callOi: Math.round(r.callOi),
+      putOi: Math.round(r.putOi),
+    })),
     optionsAnalytics,
   };
+}
+
+function isLightThemeActive() {
+  try {
+    const root = typeof document !== "undefined" ? document.documentElement : null;
+    if (!root) return false;
+    if (root.getAttribute?.("data-theme") === "tradelocal-light") return true;
+    const cs = root.style?.colorScheme || "";
+    return cs.toLowerCase().includes("light") && !cs.toLowerCase().startsWith("dark");
+  } catch {
+    return false;
+  }
 }
 
 function heatBg(val, maxVal, colorType, scaleMode) {
@@ -915,11 +1034,12 @@ function heatBg(val, maxVal, colorType, scaleMode) {
   if (!(a > 0 && maxVal > 0)) return "transparent";
   const raw = Math.min(1, a / maxVal);
   const norm = scaleMode === "linear" ? raw : Math.sqrt(raw);
-  const alpha = (0.08 + norm * 0.62).toFixed(3);
-  if (colorType === "call") return `rgba(59, 130, 246, ${alpha})`;
-  if (colorType === "put") return `rgba(206, 109, 81, ${alpha})`;
-  if (colorType === "pos") return `rgba(106, 176, 112, ${alpha})`;
-  return `rgba(206, 109, 81, ${alpha})`;
+  const light = isLightThemeActive();
+  const alpha = (light ? 0.08 + norm * 0.30 : 0.08 + norm * 0.56).toFixed(3);
+  if (colorType === "call") return light ? `rgba(29, 78, 216, ${alpha})` : `rgba(59, 130, 246, ${alpha})`;
+  if (colorType === "put") return light ? `rgba(141, 58, 33, ${alpha})` : `rgba(206, 109, 81, ${alpha})`;
+  if (colorType === "pos") return light ? `rgba(47, 97, 52, ${alpha})` : `rgba(106, 176, 112, ${alpha})`;
+  return light ? `rgba(141, 58, 33, ${alpha})` : `rgba(206, 109, 81, ${alpha})`;
 }
 
 export function mount(container, ctx = {}) {
@@ -962,12 +1082,32 @@ export function mount(container, ctx = {}) {
     error: "",
     chain: buildFallbackOfflineChain(initialChainSym),
     selectedKey: "",
+    tapeLoading: false,
+    tapeError: "",
+    tapeMinUsd: 0,
+    tapeData: null,
+    screenerSortCol: "vol_oi",
+    screenerSortDir: "desc",
+    screenerSide: "both",
+    screenerDte: "all",
+    screenerDelta: "all",
+    screenerMinOi: 0,
+    screenerMaxSpread: 0,
   };
 
   function getStyles() {
     return `
       <style>
         .oh-wrap {
+          --oh-call-ink: #60A5FA;
+          --oh-sky-ink: #38BDF8;
+          --oh-call-fill: #3B82F6;
+          --oh-put-ink: var(--status-error-ink, var(--neg, #CE6D51));
+          --oh-pos-ink: var(--status-success-ink, var(--pos, #6AB070));
+          --oh-gold-ink: var(--brand-gold, var(--accent, var(--accent-primary, #E5C983)));
+          --oh-spot-bg: rgba(229, 201, 131, 0.12);
+          --oh-spot-border: rgba(229, 201, 131, 0.55);
+          --oh-term-area: rgba(56, 189, 248, 0.10);
           font-family: var(--font-sans, Inter, -apple-system, BlinkMacSystemFont, sans-serif);
           color: var(--text-primary, #F4F4F5);
           background: var(--bg-canvas, #09090B);
@@ -976,6 +1116,18 @@ export function mount(container, ctx = {}) {
           max-width: 100%;
           overflow-x: hidden;
           box-sizing: border-box;
+        }
+        :root[data-theme="tradelocal-light"] .oh-wrap,
+        :root[style*="color-scheme: light"] .oh-wrap {
+          --oh-call-ink: #1D4ED8;
+          --oh-sky-ink: #0369A1;
+          --oh-call-fill: #1D4ED8;
+          --oh-put-ink: var(--status-error-ink, #8D3A21);
+          --oh-pos-ink: var(--status-success-ink, #2F6134);
+          --oh-gold-ink: var(--brand-gold, #8C6112);
+          --oh-spot-bg: rgba(140, 97, 18, 0.11);
+          --oh-spot-border: rgba(140, 97, 18, 0.50);
+          --oh-term-area: rgba(3, 105, 161, 0.10);
         }
         .oh-head {
           display: flex;
@@ -1023,12 +1175,12 @@ export function mount(container, ctx = {}) {
         }
         .oh-btn:hover { background: var(--bg-hover, rgba(148,163,184,0.10)); }
         .oh-btn-primary {
-          background: var(--accent, var(--accent-primary, #E5C983));
+          background: var(--accent-primary, var(--accent, var(--brand-gold, #E5C983)));
           color: var(--accent-primary-ink, #09090B);
           border-color: transparent;
           font-weight: 600;
         }
-        .oh-btn-primary:hover { filter: brightness(0.95); background: var(--accent, var(--accent-primary, #E5C983)); }
+        .oh-btn-primary:hover { filter: brightness(0.95); background: var(--accent-primary, var(--accent, var(--brand-gold, #E5C983))); }
         .oh-btn:disabled { opacity: 0.4; cursor: not-allowed; pointer-events: none; }
         .oh-gate-stage {
           position: relative;
@@ -1122,7 +1274,7 @@ export function mount(container, ctx = {}) {
         .oh-tab:hover { color: var(--text-primary, #F4F4F5); background: var(--bg-hover, rgba(148,163,184,0.08)); border-radius: 4px 4px 0 0; }
         .oh-tab.active {
           color: var(--text-primary, #F4F4F5);
-          border-bottom-color: var(--accent, var(--accent-primary, #E5C983));
+          border-bottom-color: var(--brand-gold, var(--accent, var(--accent-primary, #E5C983)));
         }
         .oh-basis-bar {
           display: flex;
@@ -1190,6 +1342,16 @@ export function mount(container, ctx = {}) {
         @media (max-width: 640px) {
           .oh-wrap { padding: 14px 12px 24px; }
           .oh-kpis { grid-template-columns: 1fr; gap: 10px; }
+          .oh-subview-tabs {
+            flex-wrap: nowrap;
+            overflow-x: auto;
+            max-width: 100%;
+            gap: 8px;
+            scrollbar-width: none;
+          }
+          .oh-subview-tabs::-webkit-scrollbar { display: none; }
+          .oh-tab { white-space: nowrap; flex-shrink: 0; }
+          .oh-select { max-width: 100%; }
         }
         .oh-kpi-label {
           font-size: 12px;
@@ -1267,8 +1429,8 @@ export function mount(container, ctx = {}) {
           border-left: 1px solid var(--border-hairline, rgba(148,163,184,0.16));
           color: var(--text-primary, #F4F4F5);
         }
-        .oh-table th.oh-sub-c { color: #3B82F6; border-left: 1px solid var(--border-hairline, rgba(148,163,184,0.16)); font-size: 10px; }
-        .oh-table th.oh-sub-p { color: #CE6D51; font-size: 10px; }
+        .oh-table th.oh-sub-c { color: var(--oh-call-ink); border-left: 1px solid var(--border-hairline, rgba(148,163,184,0.16)); font-size: 10px; }
+        .oh-table th.oh-sub-p { color: var(--oh-put-ink); font-size: 10px; }
         .oh-table th.oh-sticky, .oh-table td.oh-sticky {
           position: sticky;
           left: 0;
@@ -1296,10 +1458,10 @@ export function mount(container, ctx = {}) {
         }
         .oh-spot-row td {
           padding: 4px 8px;
-          background: rgba(229, 201, 131, 0.12);
-          border-top: 1px solid rgba(229, 201, 131, 0.55);
-          border-bottom: 1px solid rgba(229, 201, 131, 0.55);
-          color: var(--accent, var(--accent-primary, #E5C983));
+          background: var(--oh-spot-bg);
+          border-top: 1px solid var(--oh-spot-border);
+          border-bottom: 1px solid var(--oh-spot-border);
+          color: var(--oh-gold-ink);
           text-align: left;
           font-weight: 600;
           font-size: 11px;
@@ -1309,10 +1471,11 @@ export function mount(container, ctx = {}) {
           font-size: 10px;
           font-weight: 500;
         }
-        .oh-pos { color: var(--pos, #6AB070); }
-        .oh-neg { color: var(--neg, #CE6D51); }
-        .oh-gold { color: var(--accent, var(--accent-primary, #E5C983)); }
-        .oh-sky { color: #38BDF8; }
+        .oh-pos { color: var(--oh-pos-ink); }
+        .oh-neg { color: var(--oh-put-ink); }
+        .oh-gold { color: var(--oh-gold-ink); }
+        .oh-sky { color: var(--oh-sky-ink); }
+        .oh-call { color: var(--oh-call-ink); }
         .oh-exp-section {
           padding-top: 18px;
         }
@@ -1358,13 +1521,35 @@ export function mount(container, ctx = {}) {
         }
         .oh-term-row { cursor: pointer; }
         .oh-term-row:hover { background: var(--bg-hover, rgba(148,163,184,0.08)); }
-        .oh-term-row.active td { color: var(--accent, var(--accent-primary, #E5C983)); font-weight: 600; }
+        .oh-term-row.active td { color: var(--oh-gold-ink); font-weight: 600; }
         .oh-notice {
           margin-top: 14px;
           font-size: 12px;
           color: var(--text-secondary, #A1A1AA);
           line-height: 1.5;
         }
+        .oh-flow-bar {
+          display: flex;
+          width: 100%;
+          height: 6px;
+          border-radius: 3px;
+          overflow: hidden;
+          background: var(--border-hairline, rgba(148,163,184,0.18));
+          margin: 8px 0 12px;
+        }
+        .oh-sort-th { cursor: pointer; user-select: none; }
+        .oh-sort-th:hover { color: var(--text-primary, #F4F4F5); }
+        .oh-mini-btn {
+          padding: 3px 8px;
+          font-size: 11px;
+          border-radius: 4px;
+          border: 1px solid var(--border-hairline, rgba(148,163,184,0.22));
+          background: transparent;
+          color: var(--text-primary, #F4F4F5);
+          cursor: pointer;
+          white-space: nowrap;
+        }
+        .oh-mini-btn:hover { border-color: var(--oh-gold-ink); color: var(--oh-gold-ink); }
       </style>
     `;
   }
@@ -1470,8 +1655,8 @@ export function mount(container, ctx = {}) {
 
     const spotLine =
       analytics.spot > 0 && analytics.spot >= minK && analytics.spot <= maxK
-        ? `<line x1="${xOf(analytics.spot).toFixed(1)}" y1="${padT}" x2="${xOf(analytics.spot).toFixed(1)}" y2="${padT + plotH}" stroke="var(--accent, #E5C983)" stroke-width="1" stroke-dasharray="4 3" opacity="0.7" />
-           <text x="${xOf(analytics.spot).toFixed(1)}" y="${padT + 10}" text-anchor="middle" fill="var(--accent, #E5C983)" font-size="9.5" font-family="ui-monospace, monospace">Spot</text>`
+        ? `<line x1="${xOf(analytics.spot).toFixed(1)}" y1="${padT}" x2="${xOf(analytics.spot).toFixed(1)}" y2="${padT + plotH}" stroke="var(--oh-gold-ink)" stroke-width="1" stroke-dasharray="4 3" opacity="0.7" />
+           <text x="${xOf(analytics.spot).toFixed(1)}" y="${padT + 10}" text-anchor="middle" fill="var(--oh-gold-ink)" font-size="9.5" font-family="ui-monospace, monospace">Spot</text>`
         : "";
 
     const buildPath = (key) => {
@@ -1503,7 +1688,7 @@ export function mount(container, ctx = {}) {
         const x = xOf(r.strike).toFixed(1);
         const yMid = r.mid_iv !== null ? yOf(r.mid_iv).toFixed(1) : null;
         return `
-          ${yMid !== null ? `<circle cx="${x}" cy="${yMid}" r="3" fill="var(--accent, #E5C983)" />` : ""}
+          ${yMid !== null ? `<circle cx="${x}" cy="${yMid}" r="3" fill="var(--oh-gold-ink)" />` : ""}
           <circle cx="${x}" cy="${yMid !== null ? yMid : padT + plotH / 2}" r="11" fill="transparent" data-smile-idx="${idx}" style="cursor:pointer;" />
         `;
       })
@@ -1511,15 +1696,19 @@ export function mount(container, ctx = {}) {
 
     const smileReadoutText = `${fmtStrike(hoverRow.strike)} (${hoverRow.moneyness_pct >= 0 ? "+" : ""}${hoverRow.moneyness_pct.toFixed(1)}%) · Call ${hoverRow.call_iv !== null ? (hoverRow.call_iv * 100).toFixed(1) + "%" : "—"} · Put ${hoverRow.put_iv !== null ? (hoverRow.put_iv * 100).toFixed(1) + "%" : "—"} · Mid ${hoverRow.mid_iv !== null ? (hoverRow.mid_iv * 100).toFixed(1) + "%" : "—"}`;
 
+    const rrTxt = oa.skew_25d_rr !== null && oa.skew_25d_rr !== undefined ? `${oa.skew_25d_rr >= 0 ? "+" : ""}${oa.skew_25d_rr.toFixed(2)}` : "—";
+    const bfTxt = oa.butterfly_25d !== null && oa.butterfly_25d !== undefined ? `${oa.butterfly_25d >= 0 ? "+" : ""}${oa.butterfly_25d.toFixed(2)}` : "—";
     return `
       <div class="oh-exp-section">
         <div class="oh-exp-head">
           <div class="oh-exp-title">IV Smile · ${esc(fmtExpShort(activeExp))}</div>
           <div class="oh-legend">
-            <span><i class="oh-dot" style="background:#3B82F6;"></i>Call IV</span>
-            <span><i class="oh-dot" style="background:#CE6D51;"></i>Put IV</span>
-            <span><i class="oh-dot" style="background:var(--accent, #E5C983);"></i>Mid IV</span>
-            <span>25Δ Put - Call Skew: <strong class="oh-gold">${esc(skewTxt)}</strong></span>
+            <span><i class="oh-dot" style="background:var(--oh-call-fill);"></i>Call IV</span>
+            <span><i class="oh-dot" style="background:var(--oh-put-ink);"></i>Put IV</span>
+            <span><i class="oh-dot" style="background:var(--oh-gold-ink);"></i>Mid IV</span>
+            <span>25Δ RR: <strong class="oh-gold">${esc(rrTxt)}</strong></span>
+            <span>25Δ BF: <strong class="oh-sky">${esc(bfTxt)}</strong></span>
+            <span>Put - Call: <strong class="oh-gold">${esc(skewTxt)}</strong></span>
             ${expSelectHtml}
           </div>
         </div>
@@ -1531,9 +1720,9 @@ export function mount(container, ctx = {}) {
           <svg id="oh-smile-svg" viewBox="0 0 ${W} ${H}" width="100%" aria-label="Implied Volatility Smile Curve">
             ${yTicks}
             ${spotLine}
-            ${callPts ? `<polyline fill="none" stroke="#3B82F6" stroke-width="2" points="${callPts}" />` : ""}
-            ${putPts ? `<polyline fill="none" stroke="#CE6D51" stroke-width="2" points="${putPts}" />` : ""}
-            ${midPts ? `<polyline fill="none" stroke="var(--accent, #E5C983)" stroke-width="1.6" stroke-dasharray="4 3" points="${midPts}" />` : ""}
+            ${callPts ? `<polyline fill="none" stroke="var(--oh-call-fill)" stroke-width="2" points="${callPts}" />` : ""}
+            ${putPts ? `<polyline fill="none" stroke="var(--oh-put-ink)" stroke-width="2" points="${putPts}" />` : ""}
+            ${midPts ? `<polyline fill="none" stroke="var(--oh-gold-ink)" stroke-width="1.6" stroke-dasharray="4 3" points="${midPts}" />` : ""}
             ${xTicks}
             ${dots}
           </svg>
@@ -1556,7 +1745,7 @@ export function mount(container, ctx = {}) {
                 <tr>
                   <td class="oh-sticky">${esc(fmtStrike(r.strike))}</td>
                   <td>${esc(`${r.moneyness_pct >= 0 ? "+" : ""}${r.moneyness_pct.toFixed(2)}%`)}</td>
-                  <td style="color:#60A5FA;">${esc(r.call_iv !== null ? `${(r.call_iv * 100).toFixed(2)}%` : "—")}</td>
+                  <td class="oh-call">${esc(r.call_iv !== null ? `${(r.call_iv * 100).toFixed(2)}%` : "—")}</td>
                   <td class="oh-neg">${esc(r.put_iv !== null ? `${(r.put_iv * 100).toFixed(2)}%` : "—")}</td>
                   <td class="oh-gold">${esc(r.mid_iv !== null ? `${(r.mid_iv * 100).toFixed(2)}%` : "—")}</td>
                 </tr>`
@@ -1580,10 +1769,10 @@ export function mount(container, ctx = {}) {
     const diffPct = (backIv - frontIv) * 100;
     const regime =
       term.length < 2 || Math.abs(diffPct) < 0.25
-        ? { label: "Flat", dot: "#A1A1AA" }
+        ? { label: "Flat", dot: "var(--text-muted, #A1A1AA)" }
         : diffPct > 0
-          ? { label: `Contango (+${diffPct.toFixed(1)}%)`, dot: "#6AB070" }
-          : { label: `Backwardation (${diffPct.toFixed(1)}%)`, dot: "#CE6D51" };
+          ? { label: `Contango (+${diffPct.toFixed(1)}%)`, dot: "var(--oh-pos-ink)" }
+          : { label: `Backwardation (${diffPct.toFixed(1)}%)`, dot: "var(--oh-put-ink)" };
 
     const W = 680;
     const H = 220;
@@ -1644,12 +1833,12 @@ export function mount(container, ctx = {}) {
         <div class="oh-svg-wrap">
           <svg id="oh-term-svg" viewBox="0 0 ${W} ${H}" width="100%" aria-label="IV Term Structure Curve">
             ${yTicks}
-            ${areaPts ? `<polygon fill="rgba(56, 189, 248, 0.10)" points="${areaPts}" />` : ""}
-            ${validPts.length >= 2 ? `<polyline fill="none" stroke="#38BDF8" stroke-width="2" points="${linePts}" />` : ""}
+            ${areaPts ? `<polygon fill="var(--oh-term-area)" points="${areaPts}" />` : ""}
+            ${validPts.length >= 2 ? `<polyline fill="none" stroke="var(--oh-sky-ink)" stroke-width="2" points="${linePts}" />` : ""}
             ${validPts
               .map(
                 (p) => `
-              <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="${p.t.expiration === oa.active_expiration ? "var(--accent, #E5C983)" : "#38BDF8"}" />
+              <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="${p.t.expiration === oa.active_expiration ? "var(--oh-gold-ink)" : "var(--oh-sky-ink)"}" />
               <text x="${p.x.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="var(--text-secondary, #A1A1AA)" font-size="10" font-family="ui-monospace, monospace">${Math.round(p.t.dte)}d</text>
               <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="12" fill="transparent" data-term-idx="${p.idx}" style="cursor:pointer;" />
             `
@@ -1664,6 +1853,8 @@ export function mount(container, ctx = {}) {
                 <th class="oh-sticky">Expiration</th>
                 <th>DTE</th>
                 <th>ATM IV</th>
+                <th>25Δ RR</th>
+                <th>25Δ BF</th>
                 <th>EM ±1σ (${state.basisMappingEnabled ? "pts" : "$"})</th>
                 <th>EM ±1σ (%)</th>
                 <th>Straddle Mid</th>
@@ -1674,11 +1865,15 @@ export function mount(container, ctx = {}) {
                 .map((r) => {
                   const isAct = r.expiration === oa.active_expiration;
                   const emScaled = r.expected_move_usd * scale;
+                  const rrStr = r.rr_25d !== null && r.rr_25d !== undefined ? `${r.rr_25d >= 0 ? "+" : ""}${r.rr_25d.toFixed(2)}` : "—";
+                  const bfStr = r.bf_25d !== null && r.bf_25d !== undefined ? `${r.bf_25d >= 0 ? "+" : ""}${r.bf_25d.toFixed(2)}` : "—";
                   return `
                 <tr class="oh-term-row${isAct ? " active" : ""}" data-term-exp="${esc(r.expiration)}">
                   <td class="oh-sticky">${esc(fmtExpShort(r.expiration))} (${esc(r.expiration)})</td>
                   <td>${esc(r.dte >= 1 ? Math.round(r.dte) : r.dte.toFixed(2))}</td>
                   <td class="oh-sky">${esc(`${(r.atm_iv * 100).toFixed(2)}%`)}</td>
+                  <td class="${Number(r.rr_25d || 0) >= 0 ? "oh-pos" : "oh-neg"}">${esc(rrStr)}</td>
+                  <td>${esc(bfStr)}</td>
                   <td>${esc(state.basisMappingEnabled ? `±${emScaled.toFixed(2)}` : `±$${emScaled.toFixed(2)}`)}</td>
                   <td>${esc(`±${r.expected_move_pct.toFixed(2)}%`)}</td>
                   <td>${esc(r.straddle_mid > 0 ? `$${r.straddle_mid.toFixed(2)}` : "—")}</td>
@@ -1732,10 +1927,10 @@ export function mount(container, ctx = {}) {
         const cY = padT + chartH - cH;
         const pY = padT + chartH - pH;
         return `
-          <rect x="${(cx - barW - 2).toFixed(1)}" y="${cY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, cH).toFixed(1)}" fill="${isGex ? "#6AB070" : "#3B82F6"}" opacity="0.85" rx="2">
+          <rect x="${(cx - barW - 2).toFixed(1)}" y="${cY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, cH).toFixed(1)}" fill="${isGex ? "var(--oh-pos-ink)" : "var(--oh-call-fill)"}" opacity="0.85" rx="2">
             <title>${esc(fmtExpShort(v.exp))} Calls: ${esc(isGex ? fmtUsdCompact(v.c) : fmtNum(v.c))}</title>
           </rect>
-          <rect x="${(cx + 2).toFixed(1)}" y="${pY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, pH).toFixed(1)}" fill="#CE6D51" opacity="0.85" rx="2">
+          <rect x="${(cx + 2).toFixed(1)}" y="${pY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, pH).toFixed(1)}" fill="var(--oh-put-ink)" opacity="0.85" rx="2">
             <title>${esc(fmtExpShort(v.exp))} Puts: ${esc(isGex ? fmtUsdCompact(-v.p) : fmtNum(v.p))}</title>
           </rect>
           <text x="${cx.toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="var(--text-secondary, #A1A1AA)" font-size="10" font-family="ui-monospace, monospace">${esc(fmtExpShort(v.exp))}</text>
@@ -1748,8 +1943,8 @@ export function mount(container, ctx = {}) {
         <div class="oh-exp-head">
           <div class="oh-exp-title">${esc(title)}</div>
           <div class="oh-legend">
-            <span><i class="oh-dot" style="background:${isGex ? "#6AB070" : "#3B82F6"};"></i>Calls</span>
-            <span><i class="oh-dot" style="background:#CE6D51;"></i>Puts</span>
+            <span><i class="oh-dot" style="background:${isGex ? "var(--oh-pos-ink)" : "var(--oh-call-fill)"};"></i>Calls</span>
+            <span><i class="oh-dot" style="background:var(--oh-put-ink);"></i>Puts</span>
           </div>
         </div>
         <div class="oh-svg-wrap">
@@ -1781,6 +1976,276 @@ export function mount(container, ctx = {}) {
     `;
   }
 
+  function renderTapeView() {
+    const td = state.tapeData;
+    const rawTrades = Array.isArray(td?.trades) ? td.trades : [];
+    const trades = rawTrades.filter((t) => Number(t?.premium_usd || 0) >= state.tapeMinUsd);
+    const bull = trades.reduce((acc, t) => acc + (t.sentiment === "bullish" ? Number(t.premium_usd || 0) : 0), 0);
+    const bear = trades.reduce((acc, t) => acc + (t.sentiment === "bearish" ? Number(t.premium_usd || 0) : 0), 0);
+    const tot = bull + bear;
+    const bullPct = tot > 0 ? ((bull / tot) * 100).toFixed(1) : "50.0";
+    const bearPct = tot > 0 ? ((bear / tot) * 100).toFixed(1) : "50.0";
+
+    return `
+      <div class="oh-exp-section">
+        <div class="oh-filters">
+          <div class="oh-filter-group">
+            ${[
+              [0, "All"],
+              [10000, "≥ $10K"],
+              [50000, "≥ $50K"],
+              [250000, "≥ $250K"],
+            ]
+              .map(([v, lbl]) => `<button type="button" class="oh-tab${state.tapeMinUsd === v ? " active" : ""}" data-oh-tape-min="${v}">${lbl}</button>`)
+              .join("")}
+          </div>
+          <div class="oh-filter-group" style="gap:10px;">
+            <span class="oh-sub">${td?.is_sample ? "Sample tape" : td?.feed_mode === "public_live" ? "Live multi-venue" : (td?.feed_mode || "Live multi-venue")}${state.tapeLoading ? " · Refreshing…" : ""}</span>
+            <button type="button" class="oh-btn" id="oh-btn-tape-refresh">Refresh Tape</button>
+          </div>
+        </div>
+        <div class="oh-inspector">
+          <span>Bullish flow <strong class="oh-pos">${esc(fmtUsdCompact(bull).replace(/^\+/, ""))}</strong> (${esc(bullPct)}%)</span>
+          <span>Bearish flow <strong class="oh-neg">${esc(fmtUsdCompact(bear).replace(/^\+/, ""))}</strong> (${esc(bearPct)}%)</span>
+        </div>
+        <div class="oh-flow-bar">
+          <div style="width:${bullPct}%;background:var(--oh-pos-ink);"></div>
+          <div style="width:${bearPct}%;background:var(--oh-put-ink);"></div>
+        </div>
+        <div class="oh-table-scroll">
+          ${
+            trades.length
+              ? `
+                <table class="oh-table">
+                  <thead>
+                    <tr>
+                      <th class="oh-sticky">Time</th>
+                      <th>Venue</th>
+                      <th>Contract</th>
+                      <th>Side</th>
+                      <th>Size</th>
+                      <th>Price</th>
+                      <th>IV</th>
+                      <th>Premium</th>
+                      <th>Chart</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${trades
+                      .slice(0, 120)
+                      .map((t) => {
+                        const tsTxt = String(t.ts_utc || "").slice(11, 19) || "—";
+                        const ivTxt = t.mark_iv ? `${(Number(t.mark_iv) * 100).toFixed(1)}%` : "—";
+                        const sideCls = t.side === "buy" ? "oh-pos" : "oh-neg";
+                        const optSym = `OPT:${String(t.instrument || "").toUpperCase()}`;
+                        return `
+                          <tr>
+                            <td class="oh-sticky">${esc(tsTxt)}</td>
+                            <td>${esc(String(t.venue || "").toUpperCase())}</td>
+                            <td>${esc(t.instrument)}</td>
+                            <td class="${sideCls}">${esc(String(t.side || "").toUpperCase())}</td>
+                            <td>${esc(fmtNum(t.size))}</td>
+                            <td>${esc(Number(t.price || 0).toFixed(4))}</td>
+                            <td>${esc(ivTxt)}</td>
+                            <td class="${t.sentiment === "bullish" ? "oh-pos" : "oh-neg"}">${esc(fmtUsdCompact(t.premium_usd).replace(/^\+/, ""))}</td>
+                            <td><button type="button" class="oh-mini-btn" data-oh-open-opt="${esc(optSym)}">Chart →</button></td>
+                          </tr>
+                        `;
+                      })
+                      .join("")}
+                  </tbody>
+                </table>
+              `
+              : state.tapeLoading
+                ? `<div class="oh-notice">Loading live options tape…</div>`
+                : state.tapeError
+                  ? `<div class="oh-notice oh-neg">${esc(state.tapeError)}</div>`
+                  : `<div class="oh-notice">${rawTrades.length ? "No fills match this notional threshold." : "No option fills returned yet — click Refresh Tape to retry."}</div>`
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  function renderScreenerView(analytics) {
+    const chain = state.chain || buildFallbackOfflineChain(state.symbol);
+    const spot = analytics.spot || Number(chain.spot || 0);
+    const nowMs = Date.now();
+    const rows = [];
+    for (const c of chain.contracts || []) {
+      const k = Number(c?.strike);
+      const exp = String(c?.expiration || "").slice(0, 10);
+      if (!(k > 0) || !exp) continue;
+      const side = String(c?.side || "call").toLowerCase().startsWith("p") ? "put" : "call";
+      if (state.screenerSide !== "both" && side !== state.screenerSide) continue;
+      const expMs = Date.parse(`${exp}T20:00:00Z`);
+      const dte = Number.isFinite(expMs) ? Math.max(0.1, (expMs - nowMs) / 86400000) : 7;
+      if (state.screenerDte === "0_7" && dte > 7) continue;
+      if (state.screenerDte === "8_30" && (dte <= 7 || dte > 30)) continue;
+      if (state.screenerDte === "30p" && dte <= 30) continue;
+
+      const delta = Number(c?.delta || 0);
+      const absD = Math.abs(delta);
+      if (state.screenerDelta === "itm" && absD < 0.6) continue;
+      if (state.screenerDelta === "atm" && (absD < 0.35 || absD > 0.65)) continue;
+      if (state.screenerDelta === "otm" && absD >= 0.35) continue;
+
+      const oi = Number(c?.open_interest || 0);
+      if (state.screenerMinOi > 0 && oi < state.screenerMinOi) continue;
+      const bid = Number(c?.bid);
+      const ask = Number(c?.ask);
+      const last = Number(c?.last);
+      const mark = Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask > 0 ? (bid + ask) * 0.5 : (Number.isFinite(last) && last > 0 ? last : 0);
+      const spreadPct = Number.isFinite(bid) && Number.isFinite(ask) && mark > 0 && ask >= bid ? ((ask - bid) / mark) * 100 : 0;
+      if (state.screenerMaxSpread > 0 && spreadPct > state.screenerMaxSpread) continue;
+
+      const vol = Number(c?.volume || 0);
+      const volOi = oi > 0 ? vol / oi : 0;
+      const ivPct = normIvDecimal(c?.iv) !== null ? normIvDecimal(c?.iv) * 100 : 0;
+      const inst = String(c?.instrument || c?.symbol || formatOptionInstrument(chain.symbol, exp, k, side)).toUpperCase();
+      const rawChg = c?.change_pct_24h ?? c?.change_pct ?? c?.price_change_pct;
+      const chg24 = rawChg != null && Number.isFinite(Number(rawChg)) ? Number(rawChg) : null;
+      rows.push({
+        instrument: inst,
+        expiration: exp,
+        strike: k,
+        side,
+        bid: Number.isFinite(bid) && bid > 0 ? bid : null,
+        ask: Number.isFinite(ask) && ask > 0 ? ask : null,
+        spread_pct: spreadPct,
+        mark,
+        chg24,
+        iv_pct: ivPct,
+        delta,
+        gamma: Number(c?.gamma || 0),
+        theta: Number(c?.theta || 0),
+        vega: Number(c?.vega || 0),
+        oi,
+        volume: vol,
+        vol_oi: volOi,
+      });
+    }
+
+    const col = state.screenerSortCol || "vol_oi";
+    const dir = state.screenerSortDir === "asc" ? 1 : -1;
+    rows.sort((a, b) => {
+      const av = a[col];
+      const bv = b[col];
+      if (typeof av === "string" || typeof bv === "string") {
+        return String(av || "").localeCompare(String(bv || "")) * dir;
+      }
+      return ((Number(av) || 0) - (Number(bv) || 0)) * dir;
+    });
+
+    const cols = [
+      ["instrument", "Contract"],
+      ["expiration", "Expiry"],
+      ["strike", "Strike"],
+      ["side", "C/P"],
+      ["bid", "Bid"],
+      ["ask", "Ask"],
+      ["spread_pct", "Spread %"],
+      ["mark", "Mark"],
+      ["chg24", "24h %"],
+      ["iv_pct", "IV %"],
+      ["delta", "Delta"],
+      ["gamma", "Gamma"],
+      ["theta", "Theta"],
+      ["vega", "Vega"],
+      ["oi", "OI"],
+      ["volume", "Vol"],
+      ["vol_oi", "Vol/OI"],
+    ];
+
+    return `
+      <div class="oh-exp-section">
+        <div class="oh-filters">
+          <div class="oh-filter-group">
+            ${[
+              ["both", "All"],
+              ["call", "Calls"],
+              ["put", "Puts"],
+            ]
+              .map(([k, lbl]) => `<button type="button" class="oh-tab${state.screenerSide === k ? " active" : ""}" data-oh-scr-side="${k}">${lbl}</button>`)
+              .join("")}
+          </div>
+          <div class="oh-filter-group">
+            ${[
+              ["all", "All DTE"],
+              ["0_7", "0-7d"],
+              ["8_30", "8-30d"],
+              ["30p", "30d+"],
+            ]
+              .map(([k, lbl]) => `<button type="button" class="oh-tab${state.screenerDte === k ? " active" : ""}" data-oh-scr-dte="${k}">${lbl}</button>`)
+              .join("")}
+          </div>
+          <div class="oh-filter-group">
+            ${[
+              ["all", "All Δ"],
+              ["itm", "ITM"],
+              ["atm", "ATM"],
+              ["otm", "OTM"],
+            ]
+              .map(([k, lbl]) => `<button type="button" class="oh-tab${state.screenerDelta === k ? " active" : ""}" data-oh-scr-delta="${k}">${lbl}</button>`)
+              .join("")}
+          </div>
+          <div class="oh-filter-group" style="gap:8px;">
+            <label class="oh-basis-label">Min OI <input type="number" min="0" class="oh-input oh-input-num" id="oh-scr-min-oi" value="${esc(state.screenerMinOi)}" /></label>
+            <label class="oh-basis-label">Max Spr% <input type="number" min="0" step="0.5" class="oh-input oh-input-num" id="oh-scr-max-spread" value="${esc(state.screenerMaxSpread)}" /></label>
+          </div>
+        </div>
+        <div class="oh-inspector">
+          <span>${esc(rows.length)} contracts matching filters · Spot ${esc(fmtSpot(spot))}</span>
+          <span>Click any column header to sort · Click Chart → to open contract candlesticks</span>
+        </div>
+        <div class="oh-table-scroll">
+          <table class="oh-table">
+            <thead>
+              <tr>
+                ${cols
+                  .map(([key, label], idx) => {
+                    const arrow = state.screenerSortCol === key ? (state.screenerSortDir === "asc" ? " ↑" : " ↓") : "";
+                    return `<th class="${idx === 0 ? "oh-sticky " : ""}oh-sort-th" data-oh-scr-sort="${key}">${label}${arrow}</th>`;
+                  })
+                  .join("")}
+                <th>Chart</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows
+                .slice(0, 120)
+                .map(
+                  (r) => `
+                  <tr>
+                    <td class="oh-sticky">${esc(r.instrument)}</td>
+                    <td>${esc(fmtExpShort(r.expiration))}</td>
+                    <td>${esc(fmtStrike(r.strike))}</td>
+                    <td class="${r.side === "call" ? "oh-pos" : "oh-neg"}">${r.side === "call" ? "C" : "P"}</td>
+                    <td>${r.bid !== null ? esc(r.bid.toFixed(4)) : "—"}</td>
+                    <td>${r.ask !== null ? esc(r.ask.toFixed(4)) : "—"}</td>
+                    <td>${r.spread_pct > 0 ? esc(`${r.spread_pct.toFixed(1)}%`) : "—"}</td>
+                    <td>${r.mark > 0 ? esc(r.mark.toFixed(4)) : "—"}</td>
+                    <td>${r.chg24 !== null ? esc(`${r.chg24 >= 0 ? "+" : ""}${r.chg24.toFixed(1)}%`) : "—"}</td>
+                    <td class="oh-sky">${r.iv_pct > 0 ? esc(`${r.iv_pct.toFixed(1)}%`) : "—"}</td>
+                    <td>${esc(r.delta.toFixed(2))}</td>
+                    <td>${esc(r.gamma.toFixed(5))}</td>
+                    <td>${esc(r.theta.toFixed(2))}</td>
+                    <td>${esc(r.vega.toFixed(2))}</td>
+                    <td>${esc(fmtNum(r.oi))}</td>
+                    <td>${esc(fmtNum(r.volume))}</td>
+                    <td class="oh-gold">${r.vol_oi > 0 ? esc(`${r.vol_oi.toFixed(2)}x`) : "—"}</td>
+                    <td><button type="button" class="oh-mini-btn" data-oh-open-opt="${esc(`OPT:${r.instrument}`)}">Chart →</button></td>
+                  </tr>
+                `
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
   function render() {
     if (destroyed) return;
     const chain = state.chain || buildFallbackOfflineChain(state.symbol);
@@ -1806,10 +2271,10 @@ export function mount(container, ctx = {}) {
     const gateBlocked = isSample && state.provider !== "sample" && !state.allowSamplePreview;
     const isAirplaneGate = isSample && /airplane mode/i.test(String(chain.delayed_notice || ""));
     const statusDotColor = isSample
-      ? "#A1A1AA"
+      ? "var(--text-muted, #A1A1AA)"
       : chain.feed_mode === "delayed_15m" || chain.feed_mode === "byo_delayed"
-        ? "#E5C983"
-        : "#6AB070";
+        ? "var(--oh-gold-ink)"
+        : "var(--oh-pos-ink)";
     const feedModeSuffix =
       chain.feed_mode === "public_live" || chain.feed_mode === "byo_live"
         ? "Live"
@@ -2037,7 +2502,11 @@ export function mount(container, ctx = {}) {
         ? renderSmileView(analytics)
         : state.viewMode === "term"
           ? renderTermView(analytics)
-          : heatmapViewHtml;
+          : state.viewMode === "tape"
+            ? renderTapeView()
+            : state.viewMode === "screener"
+              ? renderScreenerView(analytics)
+              : heatmapViewHtml;
 
     container.innerHTML = `
       ${getStyles()}
@@ -2076,6 +2545,8 @@ export function mount(container, ctx = {}) {
               ["heatmap", "Heatmap"],
               ["smile", "IV Smile"],
               ["term", "Term Structure"],
+              ["tape", "Trade Tape"],
+              ["screener", "Screener"],
             ]
               .map(([k, lbl]) => `<button type="button" class="oh-tab${state.viewMode === k ? " active" : ""}" data-oh-view="${k}">${lbl}</button>`)
               .join("")}
@@ -2170,8 +2641,11 @@ export function mount(container, ctx = {}) {
     state.selectedKey = "";
     state.smileHoverIdx = null;
     state.termHoverIdx = null;
+    state.tapeData = null;
+    state.tapeError = "";
     state.allowSamplePreview = false;
     loadChain();
+    if (state.viewMode === "tape") loadTape();
   }
 
   function bindEvents(analytics) {
@@ -2209,7 +2683,68 @@ export function mount(container, ctx = {}) {
         state.smileHoverIdx = null;
         state.termHoverIdx = null;
         render();
+        if (
+          state.viewMode === "tape" &&
+          (!state.tapeData || !Array.isArray(state.tapeData.trades) || !state.tapeData.trades.length) &&
+          !state.tapeLoading
+        ) {
+          void loadTape();
+        }
       });
+    });
+
+    container.querySelectorAll("[data-oh-tape-min]").forEach((btn) => {
+      on(btn, "click", () => {
+        state.tapeMinUsd = Number(btn.getAttribute("data-oh-tape-min") || 0) || 0;
+        render();
+      });
+    });
+    on(container.querySelector("#oh-btn-tape-refresh"), "click", () => loadTape());
+    container.querySelectorAll("[data-oh-open-opt]").forEach((btn) => {
+      on(btn, "click", async () => {
+        const optSym = btn.getAttribute("data-oh-open-opt") || "";
+        if (optSym && typeof ctx.openChart === "function") {
+          await ctx.openChart({ symbol: optSym });
+        }
+      });
+    });
+    container.querySelectorAll("[data-oh-scr-sort]").forEach((th) => {
+      on(th, "click", () => {
+        const col = th.getAttribute("data-oh-scr-sort") || "vol_oi";
+        if (state.screenerSortCol === col) {
+          state.screenerSortDir = state.screenerSortDir === "desc" ? "asc" : "desc";
+        } else {
+          state.screenerSortCol = col;
+          state.screenerSortDir = "desc";
+        }
+        render();
+      });
+    });
+    container.querySelectorAll("[data-oh-scr-side]").forEach((btn) => {
+      on(btn, "click", () => {
+        state.screenerSide = btn.getAttribute("data-oh-scr-side") || "both";
+        render();
+      });
+    });
+    container.querySelectorAll("[data-oh-scr-dte]").forEach((btn) => {
+      on(btn, "click", () => {
+        state.screenerDte = btn.getAttribute("data-oh-scr-dte") || "all";
+        render();
+      });
+    });
+    container.querySelectorAll("[data-oh-scr-delta]").forEach((btn) => {
+      on(btn, "click", () => {
+        state.screenerDelta = btn.getAttribute("data-oh-scr-delta") || "all";
+        render();
+      });
+    });
+    on(container.querySelector("#oh-scr-min-oi"), "change", (ev) => {
+      state.screenerMinOi = Math.max(0, Number(ev.target.value) || 0);
+      render();
+    });
+    on(container.querySelector("#oh-scr-max-spread"), "change", (ev) => {
+      state.screenerMaxSpread = Math.max(0, Number(ev.target.value) || 0);
+      render();
     });
 
     on(container.querySelector("#oh-smile-exp"), "change", (ev) => {
@@ -2357,6 +2892,9 @@ export function mount(container, ctx = {}) {
         topVolumeStrike: analytics.topVolumeStrike,
         netGex: analytics.totalNetGex,
         pcRatio: analytics.pcRatio,
+        atmIv: em?.atm_iv ?? null,
+        skew25dRr: oa?.skew_25d_rr ?? null,
+        strikeOi: Array.isArray(analytics.strikeOi) ? analytics.strikeOi.slice(0, 100) : [],
         ...(cashEm ? { expectedMove: cashEm } : {}),
         providerLabel: state.chain?.provider_label || "",
         updatedAt: nowIso,
@@ -2394,6 +2932,15 @@ export function mount(container, ctx = {}) {
             basisSourceSymbol: sym,
             basisSpread: Number(Number(bm.basis_spread || 0).toFixed(2)),
             basisScale: bm.scale_factor,
+            atmIv: em?.atm_iv ?? null,
+            skew25dRr: oa?.skew_25d_rr ?? null,
+            strikeOi: Array.isArray(analytics.strikeOi)
+              ? analytics.strikeOi.slice(0, 100).map((r) => ({
+                  strike: mapLevelCashToFutures(r.strike, bm),
+                  callOi: r.callOi,
+                  putOi: r.putOi,
+                }))
+              : [],
             ...(mappedEm ? { expectedMove: mappedEm } : {}),
             providerLabel: state.chain?.provider_label || "",
             updatedAt: nowIso,
@@ -2590,8 +3137,35 @@ export function mount(container, ctx = {}) {
     }
   }
 
+  async function loadTape() {
+    if (destroyed || typeof ctx.getOptionsTape !== "function") return;
+    state.tapeLoading = true;
+    state.tapeError = "";
+    render();
+    try {
+      const cur = normSymbol(state.symbol).replace(/-USD$/, "");
+      const res = await ctx.getOptionsTape({ currency: cur || "BTC", minUsd: 0, limit: 120 });
+      if (!destroyed && res && res.ok !== false && Array.isArray(res.trades)) {
+        state.tapeData = res;
+        state.tapeError = "";
+      } else if (!destroyed && res?.error) {
+        state.tapeError = String(res.error);
+      }
+    } catch (err) {
+      if (!destroyed) {
+        state.tapeError = err instanceof Error ? err.message : "Unable to load live options tape.";
+      }
+    } finally {
+      if (!destroyed) {
+        state.tapeLoading = false;
+        render();
+      }
+    }
+  }
+
   let offSymbol = null;
   let offProviders = null;
+  let offTheme = null;
   if (typeof ctx.onEvent === "function") {
     offSymbol = ctx.onEvent("symbol:changed", (detail) => {
       if (detail?.symbol) {
@@ -2603,6 +3177,10 @@ export function mount(container, ctx = {}) {
     });
     offProviders = ctx.onEvent("providers:updated", () => {
       loadChain();
+      if (state.viewMode === "tape") loadTape();
+    });
+    offTheme = ctx.onEvent("theme:changed", () => {
+      render();
     });
   }
 
@@ -2624,6 +3202,13 @@ export function mount(container, ctx = {}) {
     if (typeof offProviders === "function") {
       try {
         offProviders();
+      } catch {
+        /* ignore */
+      }
+    }
+    if (typeof offTheme === "function") {
+      try {
+        offTheme();
       } catch {
         /* ignore */
       }

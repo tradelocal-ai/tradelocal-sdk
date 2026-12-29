@@ -14,7 +14,7 @@
   "icon": "grid",
   "entrypoint_ui": "panel.js",
   "entrypoint_indicator": "indicator.js",
-  "permissions": ["read:chart_bars", "read:options_chain"],
+  "permissions": ["read:chart_bars", "read:options_chain", "read:options_tape"],
   "network": false,
   "allowed_hosts": [],
   "ai_execution": false,
