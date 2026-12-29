@@ -1538,5 +1538,18 @@ def test_eleven_canonical_sockets_starters_ai_execution_false_and_tradelocal_par
             assert (sdk_dir / rel).read_bytes() == (core_dir / rel).read_bytes(), f"Drift in {sdk_dir.name}/{rel}"
 
 
+def test_sdk_strategy_reality_check_kill_test() -> None:
+    res = test_plugin(PLUGINS_DIR / "ema-crossover-atr-strategy", include_kill_test=True)
+    assert res["passed"] is True
+    rc = res.get("reality_check")
+    assert isinstance(rc, dict) and rc["ok"] is True
+    assert rc["ai_execution"] is False
+    assert rc["verdict"] in {"SURVIVES", "FRAGILE", "KILLED"}
+    assert [g["id"] for g in rc["gates"]] == ["lookahead", "cost_2x", "delay_1bar", "oos_split", "buy_hold"]
+    assert "beta" in rc["benchmark"] and "buy_hold_return_pct" in rc["benchmark"]
+    assert (SDK_ROOT / "OPEN_LOCAL_OWNERSHIP.md").is_file()
+
+
+
 
 

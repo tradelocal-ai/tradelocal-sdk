@@ -10,6 +10,7 @@ Official **MIT-licensed SDK** for building **TradeLocal.ai** **Local Agents** an
 - **SDK License:** MIT ([`LICENSE`](LICENSE)) — schemas, validator & self-test CLI, read-only MCP server, 3 Day-1 showcase Local Agents, and 21 starter Deterministic Plugins across all 11 canonical sockets.
 - **Host App:** TradeLocal.ai Core is proprietary Closed-Core (**Free Core `$0` forever** with zero artificial caps on local features; optional TradeLocal Pro at `$29/mo` or `$249/yr`; users own `data/trading.db` 100% forever).
 - **Zero Core Leakage:** This repository contains zero `core/`, `ui/`, `plugins_official/`, or `data/` files.
+- **Paper-Safe Official Core + Open User Ownership:** See [`OPEN_LOCAL_OWNERSHIP.md`](OPEN_LOCAL_OWNERSHIP.md) for the `data/trading.db` schema map, `plugins_local/` Tier A/B rules, Local MCP, and Reality Check `--kill-test` guide.
 
 ---
 
@@ -27,7 +28,7 @@ python3 -m tradelocal_sdk test --all agents --json
 
 # Test a single custom plugin or Local Agent before installing it
 python3 -m tradelocal_sdk test ./agents/rule-auditor --json
-python3 -m tradelocal_sdk test ./plugins/ema-crossover-atr-strategy --json
+python3 -m tradelocal_sdk test ./plugins/ema-crossover-atr-strategy --kill-test --json
 python3 -m tradelocal_sdk test ./plugins/obsidian-london-orb-pack --json
 
 # Static schema & security audit only

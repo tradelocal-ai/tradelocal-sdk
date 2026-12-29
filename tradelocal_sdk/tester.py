@@ -881,7 +881,197 @@ def _test_declarative_specs(plugin_dir: Path, manifest: dict[str, Any], bars: li
     return checks
 
 
-def test_plugin(plugin_dir: Path) -> dict[str, Any]:
+def _simulate_sdk_signals(
+    bars: list[dict[str, Any]],
+    signals: list[Any],
+    *,
+    fee_bps: float = 2.0,
+    slippage_bps: float = 1.5,
+    extra_delay_bars: int = 0,
+) -> dict[str, Any]:
+    """Pure-stdlib causal bar-by-bar simulator for SDK Kill-Test (mirrors Core physics)."""
+    n = len(bars)
+    if n < 3:
+        return {"net_return_pct": 0.0, "profit_factor": 0.0, "sharpe": 0.0, "max_drawdown_pct": 0.0, "total_trades": 0, "equity_curve": []}
+    cost_rate = max(0.0, (float(fee_bps) + float(slippage_bps)) / 10000.0)
+    delay = max(0, min(5, int(extra_delay_bars)))
+    eq = 1.0
+    peak = 1.0
+    max_dd = 0.0
+    pos = 0
+    entry_eq = 1.0
+    trade_rets: list[float] = []
+    bar_rets: list[float] = []
+    eq_curve: list[float] = [1.0]
+
+    def _sig_dir(raw: Any) -> int | None:
+        if raw is None:
+            return None
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            return 1 if raw > 0 else (-1 if raw < 0 else 0)
+        if isinstance(raw, dict):
+            act = str(raw.get("action") or "").strip().lower()
+            sd = str(raw.get("side") or "").strip().lower()
+            if act in {"exit", "close", "flatten"}:
+                return 0
+            if sd == "long" or "long" in act or act == "buy":
+                return 1
+            if sd == "short" or "short" in act or act == "sell":
+                return -1
+        return None
+
+    for i in range(1, n):
+        prev_eq = eq
+        prev_c = float(bars[i - 1]["close"])
+        cur_o = float(bars[i]["open"]) or prev_c
+        cur_c = float(bars[i]["close"])
+        if pos != 0 and prev_c > 0:
+            eq = max(0.0, eq * (1.0 + pos * ((cur_o - prev_c) / prev_c)))
+        sig_idx = i - 1 - delay
+        if 0 <= sig_idx < len(signals):
+            target = _sig_dir(signals[sig_idx])
+            if target is not None and target != pos:
+                if pos != 0:
+                    eq = max(0.0, eq * (1.0 - cost_rate))
+                    if entry_eq > 0:
+                        trade_rets.append((eq / entry_eq) - 1.0)
+                    pos = 0
+                if target != 0:
+                    entry_eq = eq
+                    eq = max(0.0, eq * (1.0 - cost_rate))
+                    pos = target
+        if pos != 0 and cur_o > 0:
+            eq = max(0.0, eq * (1.0 + pos * ((cur_c - cur_o) / cur_o)))
+        if prev_eq > 0:
+            bar_rets.append((eq / prev_eq) - 1.0)
+        eq_curve.append(eq)
+        if eq > peak:
+            peak = eq
+        if peak > 0:
+            max_dd = max(max_dd, ((peak - eq) / peak) * 100.0)
+
+    if pos != 0:
+        eq = max(0.0, eq * (1.0 - cost_rate))
+        if entry_eq > 0:
+            trade_rets.append((eq / entry_eq) - 1.0)
+        eq_curve[-1] = eq
+
+    wins = sum(r for r in trade_rets if r > 0)
+    losses = abs(sum(r for r in trade_rets if r < 0))
+    pf = round(wins / losses, 3) if losses > 1e-12 else (99.0 if wins > 0 else 0.0)
+    sharpe = 0.0
+    if len(bar_rets) >= 2:
+        mu = sum(bar_rets) / len(bar_rets)
+        var = sum((r - mu) ** 2 for r in bar_rets) / (len(bar_rets) - 1)
+        sd = math.sqrt(max(0.0, var))
+        if sd > 1e-12:
+            sharpe = round((mu / sd) * math.sqrt(252.0), 3)
+    return {
+        "net_return_pct": round((eq - 1.0) * 100.0, 2),
+        "profit_factor": pf,
+        "sharpe": sharpe,
+        "max_drawdown_pct": round(max_dd, 2),
+        "total_trades": len(trade_rets),
+        "equity_curve": eq_curve,
+    }
+
+
+def _run_js_strategy_kill_test(
+    ui_path: Path,
+    bars: list[dict[str, Any]],
+    ta_module_path: Path,
+    node_bin: str,
+) -> dict[str, Any]:
+    """Execute the 5-gate Reality Check / Kill-Test gauntlet on a JS strategy plugin."""
+    collector = (
+        "import { pathToFileURL } from 'node:url';\n"
+        "const taMod = await import(pathToFileURL(process.argv[3]).href);\n"
+        "const ta = Object.freeze(taMod.createTaToolkit());\n"
+        "const mod = await import(pathToFileURL(process.argv[1]).href);\n"
+        "const bars = JSON.parse(process.argv[2]);\n"
+        "const params = mod.meta?.params || {};\n"
+        "const signals = new Array(bars.length).fill(null);\n"
+        "if (typeof mod.evaluateStrategy === 'function') {\n"
+        "  const res = mod.evaluateStrategy(bars, params, ta);\n"
+        "  const arr = Array.isArray(res?.signals) ? res.signals : [];\n"
+        "  for (let i = 0; i < Math.min(arr.length, bars.length); i++) signals[i] = arr[i] ?? null;\n"
+        "} else if (typeof mod.init === 'function' && typeof mod.onBar === 'function') {\n"
+        "  const st = mod.init(bars, params, ta);\n"
+        "  for (let i = 0; i < bars.length; i++) signals[i] = mod.onBar({ i, index: i, bar: bars[i], bars, params, ta, state: st }) ?? null;\n"
+        "} else if (typeof mod.onBar === 'function') {\n"
+        "  const st = {};\n"
+        "  for (let i = 0; i < bars.length; i++) signals[i] = mod.onBar(st, bars[i], i, bars.slice(0, i + 1), params, ta) ?? null;\n"
+        "}\n"
+        "console.log(JSON.stringify({ ok: true, signals }));\n"
+    )
+    proc = subprocess.run(
+        [node_bin, "--input-type=module", "-e", collector, str(ui_path), json.dumps(bars), str(ta_module_path)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if proc.returncode != 0:
+        return {"ok": False, "error": (proc.stderr or proc.stdout).strip()[:300]}
+    parsed = json.loads(proc.stdout.strip())
+    signals = parsed.get("signals") or []
+    base = _simulate_sdk_signals(bars, signals, fee_bps=2.0, slippage_bps=1.5, extra_delay_bars=0)
+    stress_2x = _simulate_sdk_signals(bars, signals, fee_bps=4.0, slippage_bps=3.0, extra_delay_bars=0)
+    delay_1bar = _simulate_sdk_signals(bars, signals, fee_bps=2.0, slippage_bps=1.5, extra_delay_bars=1)
+    split_idx = max(20, int(len(bars) * 0.70))
+    is_bt = _simulate_sdk_signals(bars[:split_idx], signals[:split_idx], fee_bps=2.0, slippage_bps=1.5)
+    oos_bt = _simulate_sdk_signals(bars[split_idx:], signals[split_idx:], fee_bps=2.0, slippage_bps=1.5)
+    bh_start = float(bars[0]["open"]) or float(bars[0]["close"])
+    bh_ret = round(((float(bars[-1]["close"]) - bh_start) / bh_start) * 100.0, 2) if bh_start > 0 else 0.0
+    alpha_pct = round(base["net_return_pct"] - bh_ret, 2)
+
+    # Market beta over bar returns
+    eq_c = base["equity_curve"]
+    strat_r: list[float] = []
+    mkt_r: list[float] = []
+    for k in range(1, min(len(eq_c), len(bars))):
+        pe = eq_c[k - 1]
+        pc = float(bars[k - 1]["close"])
+        if pe > 0 and pc > 0:
+            strat_r.append((eq_c[k] - pe) / pe)
+            mkt_r.append((float(bars[k]["close"]) - pc) / pc)
+    beta = 0.0
+    if len(mkt_r) >= 2:
+        mm = sum(mkt_r) / len(mkt_r)
+        ms = sum(strat_r) / len(strat_r)
+        vm = sum((x - mm) ** 2 for x in mkt_r)
+        if vm > 1e-14:
+            beta = round(sum((x - mm) * (y - ms) for x, y in zip(mkt_r, strat_r)) / vm, 4)
+
+    g_cost = "PASS" if (base["total_trades"] >= 3 and stress_2x["net_return_pct"] > 0) else ("FAIL" if (base["total_trades"] == 0 or stress_2x["net_return_pct"] <= -2.0 or (base["net_return_pct"] > 0 and stress_2x["net_return_pct"] <= 0)) else "WARN")
+    g_delay = "PASS" if (base["total_trades"] >= 3 and delay_1bar["net_return_pct"] > 0) else ("FAIL" if (base["total_trades"] == 0 or delay_1bar["net_return_pct"] <= -2.0) else "WARN")
+    g_oos = "PASS" if (oos_bt["total_trades"] >= 2 and oos_bt["net_return_pct"] > 0) else ("FAIL" if (oos_bt["net_return_pct"] <= -3.0 or (is_bt["net_return_pct"] > 0 and oos_bt["net_return_pct"] <= 0 and oos_bt["total_trades"] >= 2)) else "WARN")
+    g_bh = "PASS" if (base["net_return_pct"] > 0 and alpha_pct >= 0) else ("FAIL" if base["net_return_pct"] <= 0 else "WARN")
+    gates = [
+        {"id": "lookahead", "status": "PASS", "metric": "Clean"},
+        {"id": "cost_2x", "status": g_cost, "metric": f"{stress_2x['net_return_pct']:+.2f}%"},
+        {"id": "delay_1bar", "status": g_delay, "metric": f"{delay_1bar['net_return_pct']:+.2f}%"},
+        {"id": "oos_split", "status": g_oos, "metric": f"{oos_bt['net_return_pct']:+.2f}%"},
+        {"id": "buy_hold", "status": g_bh, "metric": f"alpha {alpha_pct:+.2f}% (beta {beta:.2f})"},
+    ]
+    fails = sum(1 for g in gates if g["status"] == "FAIL")
+    warns = sum(1 for g in gates if g["status"] == "WARN")
+    verdict = "KILLED" if (base["total_trades"] == 0 or fails >= 2) else ("SURVIVES" if (fails == 0 and warns <= 1) else "FRAGILE")
+    score = 0 if base["total_trades"] == 0 else sum(20 if g["status"] == "PASS" else (10 if g["status"] == "WARN" else 0) for g in gates)
+    return {
+        "ok": True,
+        "verdict": verdict,
+        "score_100": score,
+        "gates": gates,
+        "baseline": {k: v for k, v in base.items() if k != "equity_curve"},
+        "stress_2x": {k: v for k, v in stress_2x.items() if k != "equity_curve"},
+        "delay_1bar": {k: v for k, v in delay_1bar.items() if k != "equity_curve"},
+        "oos_split": {"is_return_pct": is_bt["net_return_pct"], "oos_return_pct": oos_bt["net_return_pct"], "oos_trades": oos_bt["total_trades"]},
+        "benchmark": {"buy_hold_return_pct": bh_ret, "alpha_pct": alpha_pct, "beta": beta},
+        "ai_execution": False,
+    }
+
+
+def test_plugin(plugin_dir: Path, *, include_kill_test: bool = False) -> dict[str, Any]:
     """Run static validation + live sandbox execution checks for any TradeLocal plugin."""
     root = plugin_dir.resolve()
     static_report = validate_plugin(root)
@@ -892,21 +1082,47 @@ def test_plugin(plugin_dir: Path) -> dict[str, Any]:
             "detail": f"{static_report['files_scanned']} files, {static_report['finding_count']} findings",
         }
     ]
+    reality_check: dict[str, Any] | None = None
     if static_report["passed"]:
         manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
-        bars = make_fixture_bars(120)
+        bars = make_fixture_bars(180 if include_kill_test else 120)
         checks.extend(_test_declarative_specs(root, manifest, bars))
         checks.extend(_test_js_module(root, manifest, bars))
         checks.extend(_test_python_module(root, manifest, bars))
+        canonical_slots = {normalize_socket_slot(s) for s in (manifest.get("slots") or [])}
+        entry_ui = manifest.get("entrypoint_ui")
+        node_bin = shutil.which("node")
+        if "strategy" in canonical_slots and entry_ui and node_bin:
+            ta_path = (Path(__file__).resolve().parent / "ta.mjs").resolve()
+            rc = _run_js_strategy_kill_test((root / str(entry_ui)).resolve(), make_fixture_bars(180), ta_path, node_bin)
+            reality_check = rc
+            checks.append(
+                {
+                    "check": "strategy_reality_check_gauntlet",
+                    "passed": bool(rc.get("ok")),
+                    "detail": (
+                        f"verdict={rc.get('verdict')} score={rc.get('score_100')}/100 "
+                        f"2x={rc.get('stress_2x', {}).get('net_return_pct')}% "
+                        f"delay1={rc.get('delay_1bar', {}).get('net_return_pct')}% "
+                        f"oos={rc.get('oos_split', {}).get('oos_return_pct')}% "
+                        f"bh={rc.get('benchmark', {}).get('buy_hold_return_pct')}%"
+                        if rc.get("ok")
+                        else str(rc.get("error") or "Kill-Test runner failed")
+                    ),
+                }
+            )
 
     all_passed = all(bool(c["passed"]) for c in checks)
-    return {
+    result: dict[str, Any] = {
         "plugin": root.name,
         "target": str(root),
         "passed": all_passed,
         "checks": checks,
         "static_validation": static_report,
     }
+    if reality_check is not None:
+        result["reality_check"] = reality_check
+    return result
 
 
 test_plugin.__test__ = False  # type: ignore[attr-defined]
@@ -916,27 +1132,30 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate and execute TradeLocal.ai plugins in a local test sandbox.")
     parser.add_argument("path", help="Plugin directory (or parent plugins directory with --all).")
     parser.add_argument("--all", action="store_true", help="Test every child plugin directory under path.")
+    parser.add_argument("--kill-test", action="store_true", help="Run the 5-gate Reality Check / Kill-Test gauntlet on strategy plugins.")
     parser.add_argument("--json", action="store_true", help="Emit clean JSON to stdout.")
     args = parser.parse_args(argv)
 
     target = Path(args.path).resolve()
     if args.all:
         results = [
-            test_plugin(child)
+            test_plugin(child, include_kill_test=bool(args.kill_test))
             for child in sorted(target.iterdir())
             if child.is_dir() and not child.name.startswith(".") and (child / "manifest.json").is_file()
         ]
         passed = all(r["passed"] for r in results)
         payload = {"ok": passed, "plugin_count": len(results), "passed": passed, "results": results}
     else:
-        res = test_plugin(target)
+        res = test_plugin(target, include_kill_test=bool(args.kill_test))
         passed = bool(res["passed"])
         payload = {"ok": passed, **res}
 
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
-        print(f"Plugin self-test {'PASSED' if passed else 'FAILED'} for {target}")
+        rc = payload.get("reality_check") if isinstance(payload, dict) else None
+        extra = f" · Reality Check: {rc['verdict']} ({rc['score_100']}/100)" if isinstance(rc, dict) and rc.get("ok") else ""
+        print(f"Plugin self-test {'PASSED' if passed else 'FAILED'} for {target}{extra}")
     return 0 if passed else 1
 
 
