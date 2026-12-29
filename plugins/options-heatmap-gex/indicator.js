@@ -16,7 +16,12 @@ export const meta = {
     showTopVol: 1,
     showGammaBand: 1,
     showExpectedMove: 1,
+    showExpectedMove2Sigma: 1,
+    showToClose: 1,
     showStrikeOi: 1,
+    showSignedGexLadder: 1,
+    showGexHeatmap: 1,
+    showMmPressure: 1,
     showIvCandles: 0,
     showSkewSubpane: 0,
   },
@@ -47,6 +52,17 @@ function fmtCompactUsd(v) {
   if (a >= 1e6) return `${sign}$${(a / 1e6).toFixed(2)}M`;
   if (a >= 1e3) return `${sign}$${(a / 1e3).toFixed(1)}K`;
   return `${sign}$${a.toFixed(0)}`;
+}
+
+function fmtGexBarLabel(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || Math.abs(n) < 1e3) return "";
+  const sign = n > 0 ? "+" : "";
+  const a = Math.abs(n);
+  if (a >= 1e9) return `${sign}${(a / 1e9).toFixed(1)}b`;
+  if (a >= 1e8) return `${sign}.${Math.round(a / 1e7)}b`;
+  if (a >= 1e6) return `${sign}${Math.round(a / 1e6)}m`;
+  return `${sign}${Math.round(a / 1e3)}k`;
 }
 
 export function compute(bars, params = {}, ctx = {}) {
@@ -86,6 +102,83 @@ export function compute(bars, params = {}, ctx = {}) {
           break;
         }
       }
+      const cashFallback = {
+        ES: ["SPX", "SPY"],
+        "ES1!": ["SPX", "SPY"],
+        "ES=F": ["SPX", "SPY"],
+        MES: ["SPX", "SPY"],
+        "MES1!": ["SPX", "SPY"],
+        SP500: ["SPX", "SPY"],
+        NQ: ["NDX", "QQQ"],
+        "NQ1!": ["NDX", "QQQ"],
+        "NQ=F": ["NDX", "QQQ"],
+        MNQ: ["NDX", "QQQ"],
+        "MNQ1!": ["NDX", "QQQ"],
+        XYZ100: ["NDX", "QQQ"],
+      };
+      if (!levels && cashFallback[chartSym]) {
+        for (const cashKey of cashFallback[chartSym]) {
+          const src = bySym[cashKey];
+          if (!src || typeof src !== "object") continue;
+          const scale = cashKey === "SPY" ? 10 : cashKey === "QQQ" ? 40 : 1;
+          const sc = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number((Number(v) * scale).toFixed(2)) : v);
+          const srcEm = src.expectedMove && typeof src.expectedMove === "object" ? src.expectedMove : null;
+          levels = {
+            ...src,
+            symbol: chartSym,
+            basisSourceSymbol: cashKey,
+            basisScale: scale,
+            spot: sc(src.spot),
+            callWall: sc(src.callWall),
+            putWall: sc(src.putWall),
+            zeroGamma: sc(src.zeroGamma),
+            maxPain: sc(src.maxPain),
+            topVolumeStrike: sc(src.topVolumeStrike),
+            strikeOi: Array.isArray(src.strikeOi)
+              ? src.strikeOi.map((r) => ({ ...r, strike: sc(r.strike) }))
+              : [],
+            strikeGex: Array.isArray(src.strikeGex)
+              ? src.strikeGex.map((r) => ({ ...r, strike: sc(r.strike) }))
+              : [],
+            gexHeatmapColumns: Array.isArray(src.gexHeatmapColumns)
+              ? src.gexHeatmapColumns.map((col) => ({
+                  time: col.time,
+                  levels: Array.isArray(col.levels)
+                    ? col.levels.map((lv) => ({ price: sc(lv.price), value: lv.value }))
+                    : [],
+                }))
+              : [],
+            ...(src.toCloseMove && typeof src.toCloseMove === "object"
+              ? {
+                  toCloseMove: {
+                    ...src.toCloseMove,
+                    moveUsd: Number.isFinite(Number(src.toCloseMove.moveUsd))
+                      ? Number((Number(src.toCloseMove.moveUsd) * scale).toFixed(2))
+                      : src.toCloseMove.moveUsd,
+                    fullDayUsd: Number.isFinite(Number(src.toCloseMove.fullDayUsd))
+                      ? Number((Number(src.toCloseMove.fullDayUsd) * scale).toFixed(2))
+                      : src.toCloseMove.fullDayUsd,
+                    upper: sc(src.toCloseMove.upper),
+                    lower: sc(src.toCloseMove.lower),
+                  },
+                }
+              : {}),
+            ...(srcEm
+              ? {
+                  expectedMove: {
+                    ...srcEm,
+                    moveUsd: Number.isFinite(Number(srcEm.moveUsd)) ? Number((Number(srcEm.moveUsd) * scale).toFixed(2)) : srcEm.moveUsd,
+                    upper1Sigma: sc(srcEm.upper1Sigma),
+                    lower1Sigma: sc(srcEm.lower1Sigma),
+                    upper2Sigma: sc(srcEm.upper2Sigma),
+                    lower2Sigma: sc(srcEm.lower2Sigma),
+                  },
+                }
+              : {}),
+          };
+          break;
+        }
+      }
     }
   }
   if (!levels && lastPinned && typeof lastPinned === "object") {
@@ -96,9 +189,15 @@ export function compute(bars, params = {}, ctx = {}) {
   }
 
   const showExpectedMove = Number(params.showExpectedMove ?? 1) !== 0;
+  const showExpectedMove2Sigma = showExpectedMove && Number(params.showExpectedMove2Sigma ?? 1) !== 0;
+  const showToClose = Number(params.showToClose ?? 1) !== 0;
   const showStrikeOi = Number(params.showStrikeOi ?? 1) !== 0;
+  const showSignedGexLadder = Number(params.showSignedGexLadder ?? 1) !== 0;
+  const showGexHeatmap = Number(params.showGexHeatmap ?? 1) !== 0;
+  const showMmPressure = Number(params.showMmPressure ?? 1) !== 0;
   const showIvCandles = Number(params.showIvCandles ?? 0) !== 0;
   const showSkewSubpane = Number(params.showSkewSubpane ?? 0) !== 0;
+  const gexPalette = levels?.gexPalette === "obsidian" ? "obsidian" : "deepgamma";
 
   let barColors = [];
   if (showIvCandles && bars.length >= 12) {
@@ -161,6 +260,78 @@ export function compute(bars, params = {}, ctx = {}) {
     };
   }
 
+  if (showMmPressure && !subpaneData && bars.length && Array.isArray(levels?.mmPressureSeries) && levels.mmPressureSeries.length >= 2) {
+    const mmPts = levels.mmPressureSeries
+      .filter((p) => p && Number.isFinite(Number(p.time)) && Number.isFinite(Number(p.value)))
+      .slice()
+      .sort((a, b) => Number(a.time) - Number(b.time));
+    if (mmPts.length >= 2) {
+      const mmVals = new Array(bars.length).fill(null);
+      const sigVals = new Array(bars.length).fill(null);
+      let pi = 0;
+      let matchedBars = 0;
+      const firstPtT = Number(mmPts[0].time);
+      for (let bi = 0; bi < bars.length; bi += 1) {
+        const btRaw = Number(bars[bi]?.time || 0);
+        const btMs = btRaw > 1e11 ? btRaw : btRaw * 1000;
+        if (btMs < firstPtT - 3600000) continue;
+        while (pi + 1 < mmPts.length && Number(mmPts[pi + 1].time) <= btMs) pi += 1;
+        mmVals[bi] = Number(mmPts[pi].value);
+        if (mmPts[pi].signal != null && Number.isFinite(Number(mmPts[pi].signal))) {
+          sigVals[bi] = Number(mmPts[pi].signal);
+        }
+        matchedBars += 1;
+      }
+      // On higher timeframes (e.g., 1D chart viewing intraday session MM Pressure), span the curve cleanly across the latest bars
+      if (matchedBars < 4) {
+        mmVals.fill(null);
+        sigVals.fill(null);
+        const span = Math.min(bars.length, Math.max(12, Math.min(mmPts.length, 48)));
+        const startBi = Math.max(0, bars.length - span);
+        for (let offset = 0; offset < span; offset += 1) {
+          const frac = span > 1 ? offset / (span - 1) : 1;
+          const srcIdx = Math.min(mmPts.length - 1, Math.round(frac * (mmPts.length - 1)));
+          mmVals[startBi + offset] = Number(mmPts[srcIdx].value);
+          if (mmPts[srcIdx].signal != null && Number.isFinite(Number(mmPts[srcIdx].signal))) {
+            sigVals[startBi + offset] = Number(mmPts[srcIdx].signal);
+          }
+        }
+      }
+      const lastMm = mmPts[mmPts.length - 1].value;
+      const hasSig = sigVals.some((v) => v !== null);
+      subpaneData = {
+        id: "options_mm_pressure",
+        title: `MM Pressure ${fmtCompactUsd(lastMm)}`,
+        style: "mm_pressure",
+        format: "usd_compact",
+        palette: gexPalette,
+        zeroLine: 0,
+        series: [
+          {
+            name: "MM Pressure",
+            color: lastMm >= 0 ? (gexPalette === "obsidian" ? "#6AB070" : "#2DD4BF") : (gexPalette === "obsidian" ? "#CE6D51" : "#EC4899"),
+            positiveColor: gexPalette === "obsidian" ? "#6AB070" : "#2DD4BF",
+            negativeColor: gexPalette === "obsidian" ? "#CE6D51" : "#EC4899",
+            lineWidth: 1.5,
+            fill: "area",
+            values: mmVals,
+          },
+          ...(hasSig
+            ? [
+                {
+                  name: "Signal",
+                  color: "#E5C983",
+                  lineWidth: 1.1,
+                  fill: "none",
+                  values: sigVals,
+                },
+              ]
+            : []),
+        ],
+      };
+    }
+  }
+
   if (!levels || typeof levels !== "object") {
     const firstTime = Number(bars[Math.max(0, bars.length - 80)]?.time || bars[0]?.time || 0);
     const lastTime = Number(bars[bars.length - 1]?.time || firstTime);
@@ -174,21 +345,72 @@ export function compute(bars, params = {}, ctx = {}) {
     const anchor = Math.round(lastClose / step) * step;
     const upper = Number((anchor + move).toFixed(4));
     const lower = Number(Math.max(step, anchor - move).toFixed(4));
-    const estZones =
-      showExpectedMove && lastTime > emFromTime
-        ? [
-            {
-              fromTime: emFromTime,
-              toTime: lastTime,
-              high: upper,
-              low: lower,
-              color: "rgba(56, 189, 248, 0.08)",
-              borderColor: "rgba(56, 189, 248, 0.45)",
-              borderStyle: "dashed",
-              label: "EM ±1σ (ATR)",
-            },
-          ]
-        : [];
+    const upper2 = Number((anchor + move * 2).toFixed(4));
+    const lower2 = Number(Math.max(step, anchor - move * 2).toFixed(4));
+    const estLines = [
+      { price: upper, color: "#6AB070", label: `Est. Call Magnet ${fmtLevel(upper)}`, lineStyle: "dashed", lineWidth: 1.1, fromTime: firstTime },
+      { price: anchor, color: "#E5C983", label: `Strike Anchor ${fmtLevel(anchor)}`, lineStyle: "dotted", lineWidth: 1, fromTime: firstTime },
+      { price: lower, color: "#CE6D51", label: `Est. Put Magnet ${fmtLevel(lower)}`, lineStyle: "dashed", lineWidth: 1.1, fromTime: firstTime },
+    ];
+    const estZones = [];
+    const estHlines = [];
+    const estPlots = [];
+    const estBands = [];
+    if (showExpectedMove) {
+      if (lastTime > emFromTime) {
+        estZones.push({
+          fromTime: emFromTime,
+          toTime: lastTime,
+          high: upper,
+          low: lower,
+          color: "rgba(56, 189, 248, 0.08)",
+          borderColor: "rgba(56, 189, 248, 0.45)",
+          borderStyle: "dashed",
+          label: "EM ±1σ (ATR)",
+        });
+      }
+      estHlines.push(
+        { price: upper, color: "#38BDF8", label: `Expected Move +1σ`, lineStyle: "dashed", lineWidth: 1.1 },
+        { price: lower, color: "#38BDF8", label: `Expected Move -1σ`, lineStyle: "dashed", lineWidth: 1.1 }
+      );
+      estPlots.push(
+        { id: "em_plus_1", name: "Expected Move +1σ", price: upper, color: "#38BDF8" },
+        { id: "em_minus_1", name: "Expected Move -1σ", price: lower, color: "#38BDF8" }
+      );
+      if (showExpectedMove2Sigma) {
+        if (lastTime > emFromTime) {
+          estZones.push({
+            fromTime: emFromTime,
+            toTime: lastTime,
+            high: upper2,
+            low: lower2,
+            color: "rgba(56, 189, 248, 0.04)",
+            borderColor: "rgba(56, 189, 248, 0.25)",
+            borderStyle: "dotted",
+            label: "±2σ Band",
+          });
+        }
+        estLines.push(
+          { price: upper2, color: "#38BDF8", label: `Expected Move +2σ ${fmtLevel(upper2)}`, lineStyle: "dotted", lineWidth: 1, fromTime: emFromTime },
+          { price: lower2, color: "#38BDF8", label: `Expected Move -2σ ${fmtLevel(lower2)}`, lineStyle: "dotted", lineWidth: 1, fromTime: emFromTime }
+        );
+        estHlines.push(
+          { price: upper2, color: "#38BDF8", label: `Expected Move +2σ`, lineStyle: "dotted", lineWidth: 1 },
+          { price: lower2, color: "#38BDF8", label: `Expected Move -2σ`, lineStyle: "dotted", lineWidth: 1 }
+        );
+        estPlots.push(
+          { id: "em_plus_2", name: "Expected Move +2σ", price: upper2, color: "#38BDF8" },
+          { id: "em_minus_2", name: "Expected Move -2σ", price: lower2, color: "#38BDF8" }
+        );
+      }
+      estBands.push({
+        sigma1: { upper, lower },
+        ...(showExpectedMove2Sigma ? { sigma2: { upper: upper2, lower: lower2 } } : {}),
+        dte: null,
+        expBucket: null,
+        basisSymbol: chartSym || null,
+      });
+    }
     const estSummary = [
       { label: "Options GEX", value: "Pin chain in Heatmap", color: "#94A3B8" },
       { label: "Est. Band", value: `${fmtLevel(lower)} – ${fmtLevel(upper)}`, color: "#E5C983" },
@@ -197,16 +419,26 @@ export function compute(bars, params = {}, ctx = {}) {
       estSummary.push({ label: "EM ±1σ", value: `${fmtLevel(lower)} – ${fmtLevel(upper)}`, color: "#38BDF8" });
     }
     return {
-      lines: [
-        { price: upper, color: "#6AB070", label: `Est. Call Magnet ${fmtLevel(upper)}`, lineStyle: "dashed", lineWidth: 1.1, fromTime: firstTime },
-        { price: anchor, color: "#E5C983", label: `Strike Anchor ${fmtLevel(anchor)}`, lineStyle: "dotted", lineWidth: 1, fromTime: firstTime },
-        { price: lower, color: "#CE6D51", label: `Est. Put Magnet ${fmtLevel(lower)}`, lineStyle: "dashed", lineWidth: 1.1, fromTime: firstTime },
-      ],
+      series: [],
+      plots: estPlots,
+      markers: [],
+      hlines: estHlines,
+      lines: estLines,
       zones: estZones,
       summary: estSummary,
       sideHistograms: [],
       barColors,
       subpaneData,
+      expectedMoveBands: estBands,
+      meta: {
+        symbol: chartSym || null,
+        basisSymbol: null,
+        netGex: null,
+        netDex: null,
+        netVanna: null,
+        netCharm: null,
+        dealerReadout: "Pin chain in Heatmap",
+      },
     };
   }
 
@@ -315,6 +547,9 @@ export function compute(bars, params = {}, ctx = {}) {
   }
 
   const em = levels.expectedMove;
+  const hlines = [];
+  const plots = [];
+  const expectedMoveBands = [];
   if (showExpectedMove && em && typeof em === "object") {
     const emUpper = Number(em.upper1Sigma);
     const emLower = Number(em.lower1Sigma);
@@ -323,7 +558,13 @@ export function compute(bars, params = {}, ctx = {}) {
       const pctNum = Number(em.movePct);
       const dteNum = Number(em.dte);
       const pctTxt = Number.isFinite(pctNum) && pctNum > 0 ? `±${pctNum.toFixed(1)}%` : "";
-      const dteTxt = Number.isFinite(dteNum) && dteNum > 0 ? `${dteNum >= 1 ? Math.round(dteNum) : dteNum.toFixed(1)}d` : "";
+      const dteTxt = em.expBucket === "0dte"
+        ? "0DTE"
+        : em.expBucket === "1dte"
+          ? "1DTE"
+          : Number.isFinite(dteNum) && dteNum > 0
+            ? `${dteNum >= 1 ? Math.round(dteNum) : dteNum.toFixed(2)}d`
+            : "";
       const emMeta = [pctTxt, dteTxt].filter(Boolean).join(" · ");
       const zoneLabel = emMeta ? `EM ±1σ (${emMeta})` : "EM ±1σ";
       if (lastTime > emFromTime) {
@@ -356,7 +597,72 @@ export function compute(bars, params = {}, ctx = {}) {
           fromTime: emFromTime,
         }
       );
+      hlines.push(
+        { price: emUpper, color: "#38BDF8", label: "Expected Move +1σ", lineStyle: "dashed", lineWidth: 1.1 },
+        { price: emLower, color: "#38BDF8", label: "Expected Move -1σ", lineStyle: "dashed", lineWidth: 1.1 }
+      );
+      plots.push(
+        { id: "em_plus_1", name: "Expected Move +1σ", price: emUpper, color: "#38BDF8" },
+        { id: "em_minus_1", name: "Expected Move -1σ", price: emLower, color: "#38BDF8" }
+      );
+
       const emMoveUsd = Number(em.moveUsd);
+      const halfSpan = (emUpper - emLower) * 0.5;
+      const midAnchor = (emUpper + emLower) * 0.5;
+      const rawUpper2 = Number(em.upper2Sigma);
+      const rawLower2 = Number(em.lower2Sigma);
+      const emUpper2 = Number.isFinite(rawUpper2) && rawUpper2 > emUpper ? rawUpper2 : Number((midAnchor + halfSpan * 2).toFixed(4));
+      const emLower2 = Number.isFinite(rawLower2) && rawLower2 >= 0 && rawLower2 < emLower ? rawLower2 : Number(Math.max(0.01, midAnchor - halfSpan * 2).toFixed(4));
+
+      if (showExpectedMove2Sigma && isPlausible(emUpper2) && isPlausible(emLower2) && emUpper2 > emLower2) {
+        if (lastTime > emFromTime) {
+          zones.push({
+            fromTime: emFromTime,
+            toTime: lastTime,
+            high: emUpper2,
+            low: emLower2,
+            color: "rgba(56, 189, 248, 0.04)",
+            borderColor: "rgba(56, 189, 248, 0.25)",
+            borderStyle: "dotted",
+            label: "±2σ Band",
+          });
+        }
+        lines.push(
+          {
+            price: emUpper2,
+            color: "#38BDF8",
+            label: `Expected Move +2σ ${fmtLevel(emUpper2)}`,
+            lineStyle: "dotted",
+            lineWidth: 1,
+            fromTime: emFromTime,
+          },
+          {
+            price: emLower2,
+            color: "#38BDF8",
+            label: `Expected Move -2σ ${fmtLevel(emLower2)}`,
+            lineStyle: "dotted",
+            lineWidth: 1,
+            fromTime: emFromTime,
+          }
+        );
+        hlines.push(
+          { price: emUpper2, color: "#38BDF8", label: "Expected Move +2σ", lineStyle: "dotted", lineWidth: 1 },
+          { price: emLower2, color: "#38BDF8", label: "Expected Move -2σ", lineStyle: "dotted", lineWidth: 1 }
+        );
+        plots.push(
+          { id: "em_plus_2", name: "Expected Move +2σ", price: emUpper2, color: "#38BDF8" },
+          { id: "em_minus_2", name: "Expected Move -2σ", price: emLower2, color: "#38BDF8" }
+        );
+      }
+
+      expectedMoveBands.push({
+        sigma1: { upper: emUpper, lower: emLower },
+        ...(showExpectedMove2Sigma && isPlausible(emUpper2) && isPlausible(emLower2) ? { sigma2: { upper: emUpper2, lower: emLower2 } } : {}),
+        dte: Number.isFinite(dteNum) ? dteNum : null,
+        expBucket: em.expBucket || null,
+        basisSymbol: levels.basisSourceSymbol ? chartSym : (levels.symbol || chartSym || null),
+      });
+
       const sumVal =
         Number.isFinite(emMoveUsd) && emMoveUsd > 0
           ? `±${fmtLevel(emMoveUsd)}${pctTxt ? ` (${pctTxt})` : ""}`
@@ -365,6 +671,35 @@ export function compute(bars, params = {}, ctx = {}) {
         label: "EM ±1σ",
         value: sumVal,
         color: "#38BDF8",
+      });
+    }
+  }
+
+  const tc = levels.toCloseMove;
+  if (showToClose && tc && typeof tc === "object") {
+    const tcUp = Number(tc.upper);
+    const tcDn = Number(tc.lower);
+    const tcMv = Number(tc.moveUsd);
+    const tcFrom = Number(bars[Math.max(0, bars.length - 24)]?.time || firstTime);
+    const pfx = String(tc.labelPrefix || "To close");
+    if (isPlausible(tcUp) && Number.isFinite(tcMv) && tcMv > 0) {
+      lines.push({
+        price: tcUp,
+        color: "#E5C983",
+        label: `${pfx} +${fmtLevel(tcMv)}`,
+        lineStyle: "dotted",
+        lineWidth: 1.2,
+        fromTime: tcFrom,
+      });
+    }
+    if (isPlausible(tcDn) && Number.isFinite(tcMv) && tcMv > 0) {
+      lines.push({
+        price: tcDn,
+        color: "#E5C983",
+        label: `${pfx} -${fmtLevel(tcMv)}`,
+        lineStyle: "solid",
+        lineWidth: 1.2,
+        fromTime: tcFrom,
       });
     }
   }
@@ -379,16 +714,73 @@ export function compute(bars, params = {}, ctx = {}) {
   }
 
   const sideHistograms = [];
-  if (showStrikeOi && Array.isArray(levels.strikeOi)) {
-    for (const row of levels.strikeOi.slice(0, 120)) {
-      if (!row) continue;
-      const price = Number(row.strike);
-      if (!isPlausible(price)) continue;
-      sideHistograms.push({
-        price,
-        callValue: Math.max(0, Number(row.callOi || 0)),
-        putValue: Math.max(0, Number(row.putOi || 0)),
-      });
+  if (showStrikeOi) {
+    if (showSignedGexLadder && Array.isArray(levels.strikeGex) && levels.strikeGex.length) {
+      for (const row of levels.strikeGex.slice(0, 120)) {
+        if (!row) continue;
+        const price = Number(row.strike);
+        if (!isPlausible(price)) continue;
+        const netGex = Number(row.netGex || 0);
+        sideHistograms.push({
+          price,
+          callValue: Math.max(0, Number(row.callOi || 0)),
+          putValue: Math.max(0, Number(row.putOi || 0)),
+          netValue: Number.isFinite(netGex) ? netGex : 0,
+          hGexValue: Number.isFinite(Number(row.hGex)) ? Number(row.hGex) : 0,
+          highlight: Boolean(row.highlight),
+          label: typeof row.label === "string" && row.label ? row.label : fmtGexBarLabel(netGex),
+          palette: gexPalette,
+        });
+      }
+    } else if (Array.isArray(levels.strikeOi)) {
+      for (const row of levels.strikeOi.slice(0, 120)) {
+        if (!row) continue;
+        const price = Number(row.strike);
+        if (!isPlausible(price)) continue;
+        sideHistograms.push({
+          price,
+          callValue: Math.max(0, Number(row.callOi || 0)),
+          putValue: Math.max(0, Number(row.putOi || 0)),
+        });
+      }
+    }
+  }
+
+  let gexHeatmap = null;
+  if (showGexHeatmap) {
+    if (Array.isArray(levels.gexHeatmapColumns) && levels.gexHeatmapColumns.length) {
+      const validCols = [];
+      for (const col of levels.gexHeatmapColumns.slice(-160)) {
+        if (!col || !Array.isArray(col.levels)) continue;
+        const lvls = col.levels
+          .filter((lv) => lv && isPlausible(lv.price) && Number.isFinite(Number(lv.value)))
+          .slice(0, 64)
+          .map((lv) => ({ price: Number(lv.price), value: Number(lv.value) }));
+        if (lvls.length) {
+          validCols.push({ time: Number(col.time || lastTime), levels: lvls });
+        }
+      }
+      if (validCols.length) {
+        gexHeatmap = {
+          palette: gexPalette,
+          opacity: 0.34,
+          spanAll: validCols.length === 1,
+          columns: validCols,
+        };
+      }
+    } else if (Array.isArray(levels.strikeGex) && levels.strikeGex.length) {
+      const lvls = levels.strikeGex
+        .filter((r) => r && isPlausible(r.strike) && Number.isFinite(Number(r.netGex)))
+        .slice(0, 64)
+        .map((r) => ({ price: Number(r.strike), value: Number(r.netGex) }));
+      if (lvls.length) {
+        gexHeatmap = {
+          palette: gexPalette,
+          opacity: 0.28,
+          spanAll: true,
+          columns: [{ time: lastTime, levels: lvls }],
+        };
+      }
     }
   }
 
@@ -401,5 +793,32 @@ export function compute(bars, params = {}, ctx = {}) {
     });
   }
 
-  return { lines, zones, summary, sideHistograms, barColors, subpaneData };
+  const dealerParts = [];
+  if (Number.isFinite(Number(levels.netDex))) dealerParts.push(`DEX ${fmtCompactUsd(levels.netDex)}`);
+  if (Number.isFinite(Number(levels.netVanna))) dealerParts.push(`Vanna ${fmtCompactUsd(levels.netVanna)}`);
+  if (Number.isFinite(Number(levels.netCharm))) dealerParts.push(`Charm ${fmtCompactUsd(levels.netCharm)}`);
+
+  return {
+    series: [],
+    plots,
+    markers: [],
+    hlines,
+    lines,
+    zones,
+    summary,
+    sideHistograms,
+    barColors,
+    subpaneData,
+    gexHeatmap,
+    expectedMoveBands,
+    meta: {
+      symbol: levels.symbol || chartSym || null,
+      basisSymbol: levels.basisSourceSymbol ? chartSym : null,
+      netGex: Number.isFinite(Number(levels.netGex)) ? Number(levels.netGex) : null,
+      netDex: Number.isFinite(Number(levels.netDex)) ? Number(levels.netDex) : null,
+      netVanna: Number.isFinite(Number(levels.netVanna)) ? Number(levels.netVanna) : null,
+      netCharm: Number.isFinite(Number(levels.netCharm)) ? Number(levels.netCharm) : null,
+      dealerReadout: dealerParts.join(" · "),
+    },
+  };
 }

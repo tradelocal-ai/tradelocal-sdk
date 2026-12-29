@@ -8,7 +8,7 @@
  * TradeLocal's allowlisted read-only `ctx.getOptionsChain()` RPC bridge.
  */
 
-const QUICK_TICKERS = ["BTC-USD", "ETH-USD", "SOL-USD", "SPY", "QQQ"];
+const QUICK_TICKERS = ["BTC-USD", "ETH-USD", "SOL-USD", "SPX", "SPY", "QQQ"];
 
 const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -100,15 +100,96 @@ function erfApprox(x) {
   return sign * y;
 }
 
-function bsGamma(spot, strike, expIso, iv) {
-  if (!(spot > 0 && strike > 0)) return 0;
-  const sigma = iv > 0.01 ? iv : 0.3;
-  const ms = Date.parse(`${expIso}T20:00:00Z`);
-  const tYr = Number.isFinite(ms) ? Math.max(1 / 3650, (ms - Date.now()) / (365.25 * 86400000)) : 7 / 365.25;
+function isCryptoSymbol(raw) {
+  const s = normSymbol(raw);
+  return s === "BTC-USD" || s === "ETH-USD" || s === "SOL-USD";
+}
+
+function getEtClock(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/New_York",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const map = {};
+  for (const p of parts) {
+    if (p.type !== "literal") map[p.type] = p.value;
+  }
+  const y = Number(map.year || now.getUTCFullYear());
+  const m = Number(map.month || 1);
+  const d = Number(map.day || 1);
+  const hh = Number(map.hour || 0);
+  const mm = Number(map.minute || 0);
+  const ss = Number(map.second || 0);
+  return {
+    isoDate: `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`,
+    wallMsUtc: Date.UTC(y, m - 1, d, hh, mm, ss),
+  };
+}
+
+function marketTodayIso(isCrypto = false) {
+  if (isCrypto) return new Date().toISOString().slice(0, 10);
+  return getEtClock().isoDate;
+}
+
+function computeExpDteAndBucket(expIso, isCrypto = false) {
+  const clean = String(expIso || "").trim().slice(0, 10);
+  const mExp = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!mExp) return { dteVal: 7.0, expBucket: "term" };
+  const expY = Number(mExp[1]);
+  const expM = Number(mExp[2]);
+  const expD = Number(mExp[3]);
+  const todayIso = marketTodayIso(isCrypto);
+  const calDiff = Math.round((Date.UTC(expY, expM - 1, expD) - Date.parse(`${todayIso}T00:00:00Z`)) / 86400000);
+  const expBucket = calDiff <= 0 ? "0dte" : calDiff === 1 ? "1dte" : "term";
+  if (isCrypto) {
+    const expMs = Date.UTC(expY, expM - 1, expD, 20, 0, 0);
+    return { dteVal: Math.max(0.02, (expMs - Date.now()) / 86400000), expBucket };
+  }
+  const { wallMsUtc } = getEtClock();
+  const expWallMs = Date.UTC(expY, expM - 1, expD, 16, 0, 0);
+  return { dteVal: Math.max(0.02, (expWallMs - wallMsUtc) / 86400000), expBucket };
+}
+
+function bsGreeksFull(spot, strike, expIso, iv, side = "call", isCrypto = false) {
+  if (!(spot > 0 && strike > 0)) {
+    return { delta: 0, gamma: 0, theta: 0, vega: 0, vanna: 0, charm: 0 };
+  }
+  const sigma = Math.max(0.01, Math.min(5, iv > 1e-4 ? iv : isCrypto ? 0.55 : 0.24));
+  const { dteVal } = computeExpDteAndBucket(expIso, isCrypto);
+  const tYr = Math.max(1 / 3650, dteVal / 365.25);
+  const r = isCrypto ? 0 : 0.045;
   const st = Math.sqrt(tYr);
-  const d1 = (Math.log(spot / strike) + (0.045 + 0.5 * sigma * sigma) * tYr) / (sigma * st);
+  const d1 = (Math.log(spot / strike) + (r + 0.5 * sigma * sigma) * tYr) / (sigma * st);
+  const d2 = d1 - sigma * st;
   const pdf = Math.exp(-0.5 * d1 * d1) / Math.sqrt(2 * Math.PI);
-  return pdf / (spot * sigma * st);
+  const cdf = 0.5 * (1 + erfApprox(d1 / Math.SQRT2));
+  const isC = String(side || "call").toLowerCase().startsWith("c");
+  const term1 = -(spot * pdf * sigma) / (2 * st);
+  let th = isC
+    ? (term1 - r * strike * Math.exp(-r * tYr) * (0.5 * (1 + erfApprox(d2 / Math.SQRT2)))) / 365
+    : (term1 + r * strike * Math.exp(-r * tYr) * (0.5 * (1 + erfApprox(-d2 / Math.SQRT2)))) / 365;
+  if (th > 0) th = -Math.abs(th);
+  const vanna = -pdf * (d2 / sigma);
+  const charmAnnual = -pdf * ((2 * r * tYr - d2 * sigma * st) / (2 * tYr * sigma * st));
+  const charm = charmAnnual / 365.25;
+  return {
+    delta: Number((isC ? cdf : cdf - 1).toFixed(5)),
+    gamma: Number((pdf / (spot * sigma * st)).toFixed(8)),
+    theta: Number(th.toFixed(4)),
+    vega: Number((spot * pdf * st * 0.01).toFixed(4)),
+    vanna: Number(vanna.toFixed(6)),
+    charm: Number(charm.toFixed(6)),
+  };
+}
+
+function bsGamma(spot, strike, expIso, iv) {
+  return bsGreeksFull(spot, strike, expIso, iv, "call", false).gamma;
 }
 
 const OPT_MONTH_CODE = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
@@ -204,10 +285,8 @@ function normIvDecimal(raw) {
   return n > 3.0 ? n / 100 : n;
 }
 
-function dteDaysFromExp(expIso) {
-  const ms = Date.parse(`${expIso}T20:00:00Z`);
-  if (!Number.isFinite(ms)) return 7;
-  return Math.max(0.25, (ms - Date.now()) / 86400000);
+function dteDaysFromExp(expIso, isCrypto = false) {
+  return computeExpDteAndBucket(expIso, isCrypto).dteVal;
 }
 
 function round4(v) {
@@ -229,9 +308,12 @@ export function computeOptionsAnalytics(
   symbol = "SPY",
   futuresSpot = null,
   manualOffset = 0,
-  selectedExp = null
+  selectedExp = null,
+  multiplier = null
 ) {
   const list = Array.isArray(contracts) ? contracts : [];
+  const isCrypto = isCryptoSymbol(symbol);
+  const multVal = multiplier !== null && Number(multiplier) > 0 ? Number(multiplier) : isCrypto ? 1 : 100;
   const validStrikes = list.map((c) => Number(c?.strike)).filter((k) => Number.isFinite(k) && k > 0).sort((a, b) => a - b);
   const refSpot =
     Number.isFinite(Number(spot)) && Number(spot) > 0
@@ -242,8 +324,11 @@ export function computeOptionsAnalytics(
 
   const exps = Array.from(new Set(list.map((c) => String(c?.expiration || "").slice(0, 10)).filter(Boolean))).sort();
   const expDteMap = new Map();
+  const expBucketMap = new Map();
   for (const exp of exps) {
-    expDteMap.set(exp, dteDaysFromExp(exp));
+    const info = computeExpDteAndBucket(exp, isCrypto);
+    expDteMap.set(exp, info.dteVal);
+    expBucketMap.set(exp, info.expBucket);
   }
 
   let activeExp = "";
@@ -257,8 +342,14 @@ export function computeOptionsAnalytics(
 
   // 1. IV Term Structure & Expected Move across expirations
   const iv_term_structure = [];
+  let totalNetGexUsd = 0;
+  let totalDexUsd = 0;
+  let totalVannaUsd = 0;
+  let totalCharmUsd = 0;
   for (const exp of exps) {
-    const dte = expDteMap.get(exp) || 7;
+    const dte = expDteMap.get(exp) ?? 7;
+    const expBucket = expBucketMap.get(exp) || "term";
+    const dteDisp = dte < 1 ? Number(dte.toFixed(4)) : Number(dte.toFixed(2));
     const expContracts = list.filter((c) => String(c?.expiration || "").slice(0, 10) === exp && Number(c?.strike) > 0);
     const sortedIv = expContracts
       .map((c) => ({ c, iv: normIvDecimal(c.iv), dist: Math.abs(Number(c.strike) - refSpot) }))
@@ -325,13 +416,41 @@ export function computeOptionsAnalytics(
 
     const moveUsd =
       atmIv > 0 && refSpot > 0
-        ? refSpot * atmIv * Math.sqrt(dte / 365.25)
+        ? refSpot * atmIv * Math.sqrt(dteDisp / 365.25)
         : straddleMid > 0
           ? 0.85 * straddleMid
           : 0;
     const movePct = refSpot > 0 ? (moveUsd / refSpot) * 100 : 0;
     const upper = refSpot + moveUsd;
     const lower = Math.max(0, refSpot - moveUsd);
+    const upper2 = refSpot + 2 * moveUsd;
+    const lower2 = Math.max(0, refSpot - 2 * moveUsd);
+
+    for (const c of expContracts) {
+      const kC = Number(c.strike);
+      const oiC = Math.max(0, num(c.open_interest ?? c.oi, 0));
+      if (!(oiC > 0 && refSpot > 0 && kC > 0)) continue;
+      const sideC = sideOf(c);
+      let dC = c.delta != null && Number.isFinite(Number(c.delta)) ? Number(c.delta) : null;
+      let gC = c.gamma != null && Number.isFinite(Number(c.gamma)) ? Number(c.gamma) : null;
+      let vaC = c.vanna != null && Number.isFinite(Number(c.vanna)) ? Number(c.vanna) : null;
+      let chC = c.charm != null && Number.isFinite(Number(c.charm)) ? Number(c.charm) : null;
+      if (dC === null || Math.abs(dC) < 1e-9 || gC === null || gC <= 0 || vaC === null || chC === null) {
+        const ivNorm = normIvDecimal(c.iv);
+        const estIv = ivNorm !== null && ivNorm > 0.01 ? ivNorm : isCrypto ? 0.55 : 0.24;
+        const bs = bsGreeksFull(refSpot, kC, exp, estIv, sideC, isCrypto);
+        if (dC === null || Math.abs(dC) < 1e-9) dC = bs.delta;
+        if (gC === null || gC <= 0) gC = bs.gamma;
+        if (vaC === null) vaC = bs.vanna;
+        if (chC === null) chC = bs.charm;
+      }
+      if (sideC === "put" && dC > 0) dC = -dC;
+      const dealerSign = sideC === "call" ? 1 : -1;
+      totalNetGexUsd += dealerSign * gC * oiC * multVal * refSpot * refSpot * 0.01;
+      totalDexUsd += dC * oiC * multVal * refSpot;
+      totalVannaUsd += dealerSign * oiC * multVal * vaC * refSpot * 0.01;
+      totalCharmUsd += dealerSign * oiC * multVal * chC * refSpot;
+    }
 
     const interpDelta = (wantSide, targetDelta) => {
       const pts = [];
@@ -379,12 +498,15 @@ export function computeOptionsAnalytics(
 
     iv_term_structure.push({
       expiration: exp,
-      dte: Number(dte.toFixed(2)),
+      exp_bucket: expBucket,
+      dte: dteDisp,
       atm_iv: round4(atmIv),
       expected_move_usd: round4(moveUsd),
       expected_move_pct: Number(movePct.toFixed(2)),
       upper_1sigma: round4(upper),
       lower_1sigma: round4(lower),
+      upper_2sigma: round4(upper2),
+      lower_2sigma: round4(lower2),
       straddle_mid: round4(straddleMid),
       iv_25c: iv25c !== null ? round4(iv25c) : null,
       iv_25p: iv25p !== null ? round4(iv25p) : null,
@@ -487,6 +609,7 @@ export function computeOptionsAnalytics(
   const expected_move = activeTerm
     ? {
         expiration: activeTerm.expiration,
+        exp_bucket: activeTerm.exp_bucket,
         dte: activeTerm.dte,
         spot: round4(refSpot),
         atm_iv: activeTerm.atm_iv,
@@ -494,6 +617,8 @@ export function computeOptionsAnalytics(
         move_pct: activeTerm.expected_move_pct,
         upper_1sigma: activeTerm.upper_1sigma,
         lower_1sigma: activeTerm.lower_1sigma,
+        upper_2sigma: activeTerm.upper_2sigma,
+        lower_2sigma: activeTerm.lower_2sigma,
         straddle_mid: activeTerm.straddle_mid,
       }
     : null;
@@ -538,6 +663,7 @@ export function computeOptionsAnalytics(
 
   const skew_term_structure = iv_term_structure.map((t) => ({
     expiration: t.expiration,
+    exp_bucket: t.exp_bucket,
     dte: t.dte,
     atm_iv: t.atm_iv,
     iv_25c: t.iv_25c ?? null,
@@ -563,6 +689,10 @@ export function computeOptionsAnalytics(
     iv_smile,
     iv_term_structure,
     expected_move,
+    total_net_gex_usd: Number(totalNetGexUsd.toFixed(2)),
+    total_dex_usd: Number(totalDexUsd.toFixed(2)),
+    total_vanna_usd: Number(totalVannaUsd.toFixed(2)),
+    total_charm_usd: Number(totalCharmUsd.toFixed(2)),
     basis_mapping,
   };
 }
@@ -570,14 +700,36 @@ export function computeOptionsAnalytics(
 function buildFallbackOfflineChain(symbol = "SPY") {
   const sym = normSymbol(symbol);
   const isCrypto = sym === "BTC-USD" || sym === "ETH-USD" || sym === "SOL-USD";
-  const spot = sym === "QQQ" ? 680.84 : sym === "BTC-USD" ? 50314.43 : sym === "ETH-USD" ? 2860.0 : 740.23;
-  const step = isCrypto ? (sym === "BTC-USD" ? 1000 : 50) : 1;
+  const spot =
+    sym === "SPX" || sym === "SPXW"
+      ? 7445.0
+      : sym === "NDX"
+        ? 25600.0
+        : sym === "QQQ"
+          ? 680.84
+          : sym === "BTC-USD"
+            ? 50314.43
+            : sym === "ETH-USD"
+              ? 2860.0
+              : 740.23;
+  const step = isCrypto
+    ? sym === "BTC-USD"
+      ? 1000
+      : 50
+    : sym === "SPX" || sym === "SPXW"
+      ? 5
+      : sym === "NDX"
+        ? 25
+        : 1;
   const center = Math.round(spot / step) * step;
-  const today = new Date();
+  const baseIso = marketTodayIso(isCrypto);
+  const baseDayMs = Date.parse(`${baseIso}T12:00:00Z`);
   const exps = [];
-  for (const off of [1, 2, 4, 8, 12, 19]) {
-    const d = new Date(today.getTime() + off * 86400000);
-    while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() + 1);
+  for (const off of [0, 1, 2, 4, 8, 12, 19]) {
+    const d = new Date(baseDayMs + off * 86400000);
+    if (off >= 2) {
+      while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() + 1);
+    }
     const iso = d.toISOString().slice(0, 10);
     if (!exps.includes(iso)) exps.push(iso);
   }
@@ -585,6 +737,8 @@ function buildFallbackOfflineChain(symbol = "SPY") {
   for (let ei = 0; ei < exps.length; ei += 1) {
     const expIso = exps[ei];
     const decay = 1 / (1 + 0.5 * ei);
+    const { dteVal } = computeExpDteAndBucket(expIso, isCrypto);
+    const tYr = Math.max(1 / 3650, dteVal / 365.25);
     for (let i = -8; i <= 8; i += 1) {
       const k = center + i * step;
       const bell = Math.exp(-0.5 * ((k - spot) / (3.2 * step)) ** 2);
@@ -596,8 +750,8 @@ function buildFallbackOfflineChain(symbol = "SPY") {
       const smileBump = 0.022 * Math.abs(i);
       const callIv = Number(Math.max(0.06, baseIv * termMult * (1 + smileBump - (i > 0 ? 0.012 : 0))).toFixed(4));
       const putIv = Number(Math.max(0.06, baseIv * termMult * (1 + smileBump + (i < 0 ? 0.032 : 0.008))).toFixed(4));
-      const g = bsGamma(spot, k, expIso, (callIv + putIv) / 2);
-      const tYr = Math.max(1 / 3650, (ei + 1) * 3 / 365.25);
+      const gc = bsGreeksFull(spot, k, expIso, callIv, "call", isCrypto);
+      const gp = bsGreeksFull(spot, k, expIso, putIv, "put", isCrypto);
       const cTime = spot * callIv * Math.sqrt(tYr) * 0.4 * Math.exp(-0.5 * (i / 5) ** 2);
       const pTime = spot * putIv * Math.sqrt(tYr) * 0.4 * Math.exp(-0.5 * (i / 5) ** 2);
       const cMid = Math.max(0.05, Number((Math.max(0, spot - k) + cTime).toFixed(2)));
@@ -609,8 +763,12 @@ function buildFallbackOfflineChain(symbol = "SPY") {
         volume: Math.round(scale * decay * (0.2 + bell) * cw),
         open_interest: Math.round(scale * 0.95 * (0.25 + bell) * cw),
         iv: callIv,
-        delta: Number((0.5 * (1 + erfApprox(((spot - k) / (spot * callIv * 0.35)) / Math.SQRT2))).toFixed(4)),
-        gamma: Number(g.toFixed(8)),
+        delta: gc.delta,
+        gamma: gc.gamma,
+        theta: gc.theta,
+        vega: gc.vega,
+        vanna: gc.vanna,
+        charm: gc.charm,
         bid: Number(Math.max(0.01, cMid * 0.97).toFixed(2)),
         ask: Number((cMid * 1.03).toFixed(2)),
         last: cMid,
@@ -622,8 +780,12 @@ function buildFallbackOfflineChain(symbol = "SPY") {
         volume: Math.round(scale * decay * (0.2 + bell) * pw),
         open_interest: Math.round(scale * 0.88 * (0.25 + bell) * pw),
         iv: putIv,
-        delta: Number((0.5 * (1 + erfApprox(((spot - k) / (spot * putIv * 0.35)) / Math.SQRT2)) - 1).toFixed(4)),
-        gamma: Number(g.toFixed(8)),
+        delta: gp.delta,
+        gamma: gp.gamma,
+        theta: gp.theta,
+        vega: gp.vega,
+        vanna: gp.vanna,
+        charm: gp.charm,
         bid: Number(Math.max(0.01, pMid * 0.97).toFixed(2)),
         ask: Number((pMid * 1.03).toFixed(2)),
         last: pMid,
@@ -773,13 +935,26 @@ function parseImportedSnapshotText(text, fallbackSymbol) {
 function computeChainAnalytics(chain, filters) {
   const spot = num(chain?.spot, 0);
   const mult = Math.max(1, num(chain?.multiplier, 100));
+  const chainSym = String(chain?.symbol || filters.symbol || "SPY");
+  const isCrypto = isCryptoSymbol(chainSym);
   const rawExps = Array.isArray(chain?.expirations) ? chain.expirations : [];
   const contracts = Array.isArray(chain?.contracts) ? chain.contracts : [];
 
-  // Horizon filtering
+  // Horizon filtering (preserving 0DTE & 1DTE in market TZ)
   const nowMs = Date.now();
   let exps = rawExps;
-  if (filters.horizon === "next") {
+  let horizonFallbackNotice = "";
+  if (filters.horizon === "0dte" || filters.horizon === "1dte") {
+    const matched = rawExps.filter((e) => computeExpDteAndBucket(e, isCrypto).expBucket === filters.horizon);
+    if (matched.length) {
+      exps = matched;
+    } else {
+      exps = rawExps.slice(0, 1);
+      if (exps.length) {
+        horizonFallbackNotice = `No ${filters.horizon.toUpperCase()} expiration listed today for ${normSymbol(chainSym)} — showing nearest expiration (${fmtExpShort(exps[0])}).`;
+      }
+    }
+  } else if (filters.horizon === "next") {
     exps = rawExps.slice(0, 2);
   } else if (filters.horizon === "1w") {
     const cut = nowMs + 8 * 86400000;
@@ -823,7 +998,7 @@ function computeChainAnalytics(chain, filters) {
   const byStrike = new Map();
   const byExp = new Map();
   for (const e of exps) {
-    byExp.set(e, { exp: e, callVol: 0, putVol: 0, callOi: 0, putOi: 0, callGex: 0, putGex: 0 });
+    byExp.set(e, { exp: e, callVol: 0, putVol: 0, callOi: 0, putOi: 0, callGex: 0, putGex: 0, callDex: 0, putDex: 0, callVanna: 0, putVanna: 0, callCharm: 0, putCharm: 0 });
   }
 
   let totalCallVol = 0;
@@ -831,20 +1006,54 @@ function computeChainAnalytics(chain, filters) {
   let totalCallOi = 0;
   let totalPutOi = 0;
   let totalNetGex = 0;
+  let totalDex = 0;
+  let totalVanna = 0;
+  let totalCharm = 0;
 
   for (const c of visibleContracts) {
     const k = Number(c.strike);
     const exp = String(c.expiration);
     const side = c.side === "put" ? "put" : "call";
     const vol = Math.max(0, num(c.volume, 0));
-    const oi = Math.max(0, num(c.open_interest, 0));
-    let gamma = num(c.gamma, 0);
-    if (!(gamma > 0) && spot > 0 && k > 0) {
-      gamma = bsGamma(spot, k, exp, num(c.iv, 0.25));
+    const oi = Math.max(0, num(c.open_interest ?? c.oi, 0));
+    let delta = c.delta != null && Number.isFinite(Number(c.delta)) ? Number(c.delta) : null;
+    let gamma = c.gamma != null && Number.isFinite(Number(c.gamma)) ? Number(c.gamma) : null;
+    let vanna = c.vanna != null && Number.isFinite(Number(c.vanna)) ? Number(c.vanna) : null;
+    let charm = c.charm != null && Number.isFinite(Number(c.charm)) ? Number(c.charm) : null;
+    if ((delta === null || Math.abs(delta) < 1e-9 || gamma === null || gamma <= 0 || vanna === null || charm === null) && spot > 0 && k > 0) {
+      const ivNorm = normIvDecimal(c.iv);
+      const bs = bsGreeksFull(spot, k, exp, ivNorm !== null && ivNorm > 0.01 ? ivNorm : isCrypto ? 0.55 : 0.24, side, isCrypto);
+      if (delta === null || Math.abs(delta) < 1e-9) delta = bs.delta;
+      if (gamma === null || gamma <= 0) gamma = bs.gamma;
+      if (vanna === null) vanna = bs.vanna;
+      if (charm === null) charm = bs.charm;
     }
-    const gexSigned = (side === "call" ? 1 : -1) * gamma * oi * mult * spot * spot * 0.01;
+    delta = num(delta, 0);
+    if (side === "put" && delta > 0) delta = -delta;
+    gamma = num(gamma, 0);
+    vanna = num(vanna, 0);
+    charm = num(charm, 0);
+
+    const dealerSign = side === "call" ? 1 : -1;
+    const gexSigned = dealerSign * gamma * oi * mult * spot * spot * 0.01;
+    const dexUsd = delta * oi * mult * spot;
+    const vannaUsd = dealerSign * oi * mult * vanna * spot * 0.01;
+    const charmUsd = dealerSign * oi * mult * charm * spot;
     const volOi = oi > 0 ? vol / oi : vol > 0 ? vol : 0;
-    const enriched = { ...c, volume: vol, open_interest: oi, gamma, gex: gexSigned, volOi };
+    const enriched = {
+      ...c,
+      volume: vol,
+      open_interest: oi,
+      delta,
+      gamma,
+      vanna,
+      charm,
+      gex: gexSigned,
+      dex: dexUsd,
+      vannaUsd,
+      charmUsd,
+      volOi,
+    };
 
     cellMap.set(`${k}|${exp}|${side}`, enriched);
 
@@ -854,15 +1063,21 @@ function computeChainAnalytics(chain, filters) {
         eAgg.callVol += vol;
         eAgg.callOi += oi;
         eAgg.callGex += gexSigned;
+        eAgg.callDex += dexUsd;
+        eAgg.callVanna += vannaUsd;
+        eAgg.callCharm += charmUsd;
       } else {
         eAgg.putVol += vol;
         eAgg.putOi += oi;
         eAgg.putGex += gexSigned;
+        eAgg.putDex += dexUsd;
+        eAgg.putVanna += vannaUsd;
+        eAgg.putCharm += charmUsd;
       }
     }
 
     if (!byStrike.has(k)) {
-      byStrike.set(k, { strike: k, callVol: 0, putVol: 0, callOi: 0, putOi: 0, callGex: 0, putGex: 0, netGex: 0, totalVol: 0 });
+      byStrike.set(k, { strike: k, callVol: 0, putVol: 0, callOi: 0, putOi: 0, callGex: 0, putGex: 0, netGex: 0, netDex: 0, netVanna: 0, netCharm: 0, totalVol: 0 });
     }
     const sAgg = byStrike.get(k);
     if (side === "call") {
@@ -879,8 +1094,14 @@ function computeChainAnalytics(chain, filters) {
       totalPutOi += oi;
     }
     sAgg.netGex += gexSigned;
+    sAgg.netDex += dexUsd;
+    sAgg.netVanna += vannaUsd;
+    sAgg.netCharm += charmUsd;
     sAgg.totalVol += vol;
     totalNetGex += gexSigned;
+    totalDex += dexUsd;
+    totalVanna += vannaUsd;
+    totalCharm += charmUsd;
   }
 
   // Call Wall, Put Wall, Top Vol Strike, Zero-Gamma Flip, Max Pain
@@ -955,6 +1176,9 @@ function computeChainAnalytics(chain, filters) {
   let maxCallVal = 0;
   let maxPutVal = 0;
   let maxAbsGex = 0;
+  let maxAbsDex = 0;
+  let maxAbsVanna = 0;
+  let maxAbsCharm = 0;
   for (const k of strikes) {
     if (!strikeSet.has(k)) continue;
     for (const e of exps) {
@@ -972,25 +1196,48 @@ function computeChainAnalytics(chain, filters) {
       } else if (filters.metric === "gex") {
         if (cCell) maxAbsGex = Math.max(maxAbsGex, Math.abs(cCell.gex));
         if (pCell) maxAbsGex = Math.max(maxAbsGex, Math.abs(pCell.gex));
+      } else if (filters.metric === "dex") {
+        if (cCell) maxAbsDex = Math.max(maxAbsDex, Math.abs(cCell.dex));
+        if (pCell) maxAbsDex = Math.max(maxAbsDex, Math.abs(pCell.dex));
+      } else if (filters.metric === "vanna") {
+        if (cCell) maxAbsVanna = Math.max(maxAbsVanna, Math.abs(cCell.vannaUsd));
+        if (pCell) maxAbsVanna = Math.max(maxAbsVanna, Math.abs(pCell.vannaUsd));
+      } else if (filters.metric === "charm") {
+        if (cCell) maxAbsCharm = Math.max(maxAbsCharm, Math.abs(cCell.charmUsd));
+        if (pCell) maxAbsCharm = Math.max(maxAbsCharm, Math.abs(pCell.charmUsd));
       }
     }
   }
 
   const pcRatioVol = totalCallVol > 0 ? totalPutVol / totalCallVol : 0;
   const pcRatioOi = totalCallOi > 0 ? totalPutOi / totalCallOi : 0;
+  const activeHorizonExp =
+    filters.selectedExp && expSet.has(filters.selectedExp)
+      ? filters.selectedExp
+      : (filters.horizon === "0dte" || filters.horizon === "1dte" || filters.horizon === "next") && exps.length
+        ? exps[0]
+        : null;
   const optionsAnalytics = computeOptionsAnalytics(
     contracts,
     spot,
-    chain?.symbol || filters.symbol || "SPY",
+    chainSym,
     filters.futuresSpot ?? null,
     filters.manualBasisOffset ?? 0,
-    filters.selectedExp || null
+    activeHorizonExp,
+    mult
+  );
+  const gexProfile = computeHedgingGexProfile(strikeRows, spot);
+  const toCloseMove = computeRemainingToCloseMove(
+    spot,
+    optionsAnalytics?.expected_move?.atm_iv || (isCrypto ? 0.55 : 0.16),
+    isCrypto
   );
 
   return {
     spot,
     mult,
     exps,
+    horizonFallbackNotice,
     strikes,
     cellMap,
     expSummary: exps.map((e) => byExp.get(e)),
@@ -999,6 +1246,9 @@ function computeChainAnalytics(chain, filters) {
     totalCallOi,
     totalPutOi,
     totalNetGex,
+    totalDex,
+    totalVanna,
+    totalCharm,
     pcRatio: filters.metric === "volume" ? pcRatioVol : pcRatioOi,
     callWall,
     putWall,
@@ -1008,12 +1258,359 @@ function computeChainAnalytics(chain, filters) {
     maxCallVal: maxCallVal || 1,
     maxPutVal: maxPutVal || 1,
     maxAbsGex: maxAbsGex || 1,
+    maxAbsDex: maxAbsDex || 1,
+    maxAbsVanna: maxAbsVanna || 1,
+    maxAbsCharm: maxAbsCharm || 1,
     strikeOi: strikeRows.map((r) => ({
       strike: r.strike,
       callOi: Math.round(r.callOi),
       putOi: Math.round(r.putOi),
     })),
+    strikeGex: gexProfile.rows,
+    highlightStrike: gexProfile.highlightStrike,
+    toCloseMove,
     optionsAnalytics,
+  };
+}
+
+export function fmtGexCompact(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || Math.abs(n) < 1e3) return "0";
+  const sign = n > 0 ? "+" : "-";
+  const a = Math.abs(n);
+  if (a >= 1e9) return `${sign}${(a / 1e9).toFixed(1)}b`;
+  if (a >= 1e8) return `${sign}.${Math.round(a / 1e7)}b`;
+  if (a >= 1e6) return `${sign}${Math.round(a / 1e6)}m`;
+  return `${sign}${Math.round(a / 1e3)}k`;
+}
+
+export function computeRemainingToCloseMove(spot, atmIv, isCrypto = false, now = new Date()) {
+  const s = Number(spot);
+  if (!(s > 0)) return null;
+  const sigma = Math.max(0.04, Math.min(3.0, Number(atmIv) > 0.01 ? Number(atmIv) : isCrypto ? 0.55 : 0.16));
+  const fullDayUsd = Number((s * sigma * Math.sqrt(1 / (isCrypto ? 365 : 252))).toFixed(2));
+  let hoursLeft = isCrypto ? 24 : 6.5;
+  let labelPrefix = isCrypto ? "To expiry" : "To close";
+  let sessionPhase = "rth";
+  if (isCrypto) {
+    const utcMins = now.getUTCHours() * 60 + now.getUTCMinutes();
+    const targetMins = 8 * 60; // 08:00 UTC Deribit/OKX daily settlement
+    const remMins = utcMins < targetMins ? targetMins - utcMins : 24 * 60 - utcMins + targetMins;
+    hoursLeft = Math.max(0.25, Math.min(24, remMins / 60));
+  } else {
+    const et = getEtClock(now);
+    const d = new Date(et.wallMsUtc);
+    const curMin = d.getUTCHours() * 60 + d.getUTCMinutes();
+    const openMin = 9 * 60 + 30;
+    const closeMin = 16 * 60;
+    if (curMin >= openMin && curMin < closeMin) {
+      hoursLeft = Math.max(0.12, Math.min(6.5, (closeMin - curMin) / 60));
+      sessionPhase = "rth";
+      labelPrefix = "To close";
+    } else if (curMin < openMin) {
+      hoursLeft = 6.5;
+      sessionPhase = "pre_market";
+      labelPrefix = "Session EM";
+    } else {
+      hoursLeft = 6.5;
+      sessionPhase = "after_hours";
+      labelPrefix = "Next session";
+    }
+  }
+  const denomHours = isCrypto ? 365 * 24 : 252 * 6.5;
+  const moveUsd = Number((s * sigma * Math.sqrt(hoursLeft / denomHours)).toFixed(2));
+  return {
+    moveUsd,
+    fullDayUsd,
+    upper: Number((s + moveUsd).toFixed(2)),
+    lower: Number(Math.max(0.01, s - moveUsd).toFixed(2)),
+    hoursLeft: Number(hoursLeft.toFixed(2)),
+    sessionPhase,
+    labelPrefix,
+  };
+}
+
+export function computeHedgingGexProfile(strikeRows, spot = 0) {
+  if (!Array.isArray(strikeRows) || !strikeRows.length) {
+    return { rows: [], highlightStrike: null, maxAbsNet: 0, maxAbsH: 0 };
+  }
+  const sorted = strikeRows.slice().sort((a, b) => a.strike - b.strike);
+  let stepSum = 0;
+  let stepCnt = 0;
+  for (let i = 1; i < sorted.length; i += 1) {
+    const d = sorted[i].strike - sorted[i - 1].strike;
+    if (d > 0) {
+      stepSum += d;
+      stepCnt += 1;
+    }
+  }
+  const avgStep = stepCnt > 0 ? stepSum / stepCnt : Math.max(1, spot * 0.002);
+  const bw = Math.max(avgStep * 1.65, spot > 0 ? spot * 0.0028 : avgStep * 2);
+
+  let highlightStrike = null;
+  let bestSpotMag = -1;
+  let fallbackStrike = null;
+  let bestGlobalMag = -1;
+  for (const r of sorted) {
+    const mag = Math.abs(num(r.netGex, 0));
+    if (mag > bestGlobalMag) {
+      bestGlobalMag = mag;
+      fallbackStrike = r.strike;
+    }
+    if (spot > 0 && Math.abs(r.strike - spot) <= Math.max(avgStep * 3.5, spot * 0.025)) {
+      if (mag > bestSpotMag) {
+        bestSpotMag = mag;
+        highlightStrike = r.strike;
+      }
+    }
+  }
+  if (highlightStrike === null) highlightStrike = fallbackStrike;
+
+  let maxAbsNet = 0;
+  let maxAbsH = 0;
+  const rows = sorted.map((r) => {
+    let hNum = 0;
+    let wSum = 0;
+    for (const o of sorted) {
+      const z = (r.strike - o.strike) / (bw || 1);
+      if (Math.abs(z) > 3.5) continue;
+      const w = Math.exp(-0.5 * z * z);
+      hNum += w * num(o.netGex, 0);
+      wSum += w;
+    }
+    const hGex = wSum > 0 ? hNum / Math.sqrt(wSum) : num(r.netGex, 0);
+    const netGex = num(r.netGex, 0);
+    maxAbsNet = Math.max(maxAbsNet, Math.abs(netGex));
+    maxAbsH = Math.max(maxAbsH, Math.abs(hGex));
+    const absLbl = fmtGexCompact(netGex);
+    const cleanLbl = netGex < 0 ? absLbl.replace(/^-/, "") : absLbl;
+    return {
+      strike: r.strike,
+      callOi: Math.round(num(r.callOi, 0)),
+      putOi: Math.round(num(r.putOi, 0)),
+      callGex: Number(num(r.callGex, 0).toFixed(2)),
+      putGex: Number(num(r.putGex, 0).toFixed(2)),
+      netGex: Number(netGex.toFixed(2)),
+      hGex: Number(hGex.toFixed(2)),
+      highlight: highlightStrike !== null && Math.abs(r.strike - highlightStrike) < 1e-6,
+      label: cleanLbl,
+    };
+  });
+  return { rows, highlightStrike, maxAbsNet, maxAbsH };
+}
+
+export function computeIntradayGexSurface(chain, bars, recordedSnapshots = [], filters = {}) {
+  const sym = normSymbol(chain?.symbol || filters.symbol || "BTC-USD");
+  const isCrypto = isCryptoSymbol(sym);
+  const mult = num(chain?.multiplier, isCrypto ? 1 : 100);
+  const spotNow = num(chain?.spot, 0);
+  const rawContracts = Array.isArray(chain?.contracts) ? chain.contracts : [];
+
+  const allExps = Array.from(new Set(rawContracts.map((c) => c.expiration).filter(Boolean))).sort();
+  let chosenExps = allExps;
+  const hz = String(filters.horizon || "1m").toLowerCase();
+  if (hz === "0dte" || hz === "1dte") {
+    const matched = allExps.filter((e) => computeExpDteAndBucket(e, isCrypto).expBucket === hz);
+    chosenExps = matched.length ? matched : allExps.slice(0, 1);
+  } else if (hz === "next") {
+    chosenExps = allExps.slice(0, 2);
+  } else if (hz === "1w") {
+    const cut = Date.now() + 8 * 86400000;
+    chosenExps = allExps.filter((e) => Date.parse(`${e}T23:59:59Z`) <= cut);
+    if (!chosenExps.length) chosenExps = allExps.slice(0, 3);
+  } else if (hz === "1m") {
+    const cut = Date.now() + 34 * 86400000;
+    chosenExps = allExps.filter((e) => Date.parse(`${e}T23:59:59Z`) <= cut);
+    if (!chosenExps.length) chosenExps = allExps.slice(0, 6);
+  }
+  const expSet = new Set(chosenExps);
+  const scopedContracts = rawContracts.filter((c) => expSet.has(c.expiration) && num(c.strike, 0) > 0);
+
+  const uniqueStrikes = Array.from(new Set(scopedContracts.map((c) => num(c.strike, 0)))).sort((a, b) => a - b);
+  let visibleStrikes = uniqueStrikes;
+  if (uniqueStrikes.length > 26 && spotNow > 0) {
+    let atmIdx = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < uniqueStrikes.length; i += 1) {
+      const d = Math.abs(uniqueStrikes[i] - spotNow);
+      if (d < bestD) {
+        bestD = d;
+        atmIdx = i;
+      }
+    }
+    const half = 12;
+    visibleStrikes = uniqueStrikes.slice(Math.max(0, atmIdx - half), Math.min(uniqueStrikes.length, atmIdx + half + 1));
+  }
+  const strikeSet = new Set(visibleStrikes);
+
+  // Build normalized price timeline from loaded bars (or deterministic spot-anchored fallback)
+  let timelineBars = Array.isArray(bars)
+    ? bars
+        .map((b) => {
+          const tRaw = num(b?.time, 0);
+          const tMs = tRaw > 1e11 ? Math.round(tRaw) : Math.round(tRaw * 1000);
+          const close = num(b?.close, 0);
+          const open = num(b?.open, close);
+          const high = num(b?.high, Math.max(open, close));
+          const low = num(b?.low, Math.min(open, close));
+          return tMs > 0 && close > 0 ? { time: tMs, open, high, low, close } : null;
+        })
+        .filter(Boolean)
+    : [];
+
+  let usesSyntheticBars = false;
+  if (timelineBars.length < 8 && spotNow > 0) {
+    usesSyntheticBars = true;
+    const stepMs = filters.tf === "15m" ? 900000 : filters.tf === "5m" ? 300000 : 60000;
+    const nowMs = Date.now();
+    const count = 72;
+    const emEst = Math.max(spotNow * 0.004, visibleStrikes.length >= 2 ? (visibleStrikes[visibleStrikes.length - 1] - visibleStrikes[0]) * 0.25 : spotNow * 0.005);
+    const startPx = spotNow + emEst * 0.42;
+    timelineBars = [];
+    let px = startPx;
+    for (let i = 0; i < count; i += 1) {
+      const frac = i / (count - 1);
+      const target = startPx + (spotNow - startPx) * frac;
+      const wave = Math.sin(i * 0.47) * emEst * 0.05 + Math.cos(i * 0.19) * emEst * 0.035;
+      const nextPx = i === count - 1 ? spotNow : Number((target + wave * (1 - frac * 0.5)).toFixed(2));
+      timelineBars.push({
+        time: nowMs - (count - 1 - i) * stepMs,
+        open: px,
+        high: Math.max(px, nextPx),
+        low: Math.min(px, nextPx),
+        close: nextPx,
+      });
+      px = nextPx;
+    }
+  } else if (timelineBars.length > 96) {
+    timelineBars = timelineBars.slice(-96);
+  }
+
+  // Re-anchor intraday bar curve onto chain spot when sample preview spot differs slightly from live index feed
+  const lastBarPx = timelineBars.length ? timelineBars[timelineBars.length - 1].close : spotNow;
+  const relDiff = spotNow > 0 && lastBarPx > 0 ? Math.abs(lastBarPx - spotNow) / spotNow : 0;
+  if (spotNow > 0 && lastBarPx > 0 && (relDiff > 0.08 || (Boolean(chain?.is_sample) && relDiff > 0.002))) {
+    const deltaOffset = spotNow - lastBarPx;
+    const useMult = relDiff > 0.08;
+    const scale = spotNow / lastBarPx;
+    timelineBars = timelineBars.map((b) => ({
+      time: b.time,
+      open: Number((useMult ? b.open * scale : b.open + deltaOffset).toFixed(2)),
+      high: Number((useMult ? b.high * scale : b.high + deltaOffset).toFixed(2)),
+      low: Number((useMult ? b.low * scale : b.low + deltaOffset).toFixed(2)),
+      close: Number((useMult ? b.close * scale : b.close + deltaOffset).toFixed(2)),
+    }));
+  }
+
+  // Pre-aggregate OI & weighted IV per (strike, exp, side) for fast deterministic Black-Scholes repricing
+  const contractBuckets = scopedContracts
+    .filter((c) => strikeSet.has(num(c.strike, 0)) && (num(c.open_interest, 0) > 0 || num(c.volume, 0) > 0))
+    .map((c) => ({
+      strike: num(c.strike, 0),
+      expiration: c.expiration,
+      side: String(c.side || "call").toLowerCase().startsWith("p") ? "put" : "call",
+      oi: Math.max(num(c.open_interest, 0), num(c.volume, 0) * 0.35),
+      vol: num(c.volume, 0),
+      iv: Math.max(0.05, Math.min(3.5, num(c.iv, isCrypto ? 0.55 : 0.18))),
+      expMs: Date.parse(`${c.expiration}T${isCrypto ? "08:00:00Z" : "20:00:00Z"}`) || (Date.now() + 86400000),
+    }));
+
+  const validSnaps = (Array.isArray(recordedSnapshots) ? recordedSnapshots : [])
+    .filter((s) => s && Number.isFinite(Number(s.ts)) && Array.isArray(s.strikes) && s.strikes.length)
+    .slice()
+    .sort((a, b) => Number(a.ts) - Number(b.ts));
+  const firstRecTs = validSnaps.length >= 2 ? Number(validSnaps[0].ts) : null;
+
+  const rRate = isCrypto ? 0 : 0.045;
+  const openPx = timelineBars.length ? timelineBars[0].open : spotNow;
+  const columns = [];
+  const mmPressure = [];
+  let firstRecordedIdx = -1;
+  let snapCursor = 0;
+
+  for (let i = 0; i < timelineBars.length; i += 1) {
+    const bar = timelineBars[i];
+    const px = bar.close;
+    const isRealRec = firstRecTs !== null && bar.time >= firstRecTs - 65000;
+    if (isRealRec && firstRecordedIdx < 0) firstRecordedIdx = i;
+
+    let levels = [];
+    let colNetGex = 0;
+    let colMmPressure = 0;
+
+    if (isRealRec && validSnaps.length) {
+      while (snapCursor + 1 < validSnaps.length && Number(validSnaps[snapCursor + 1].ts) <= bar.time + 30000) {
+        snapCursor += 1;
+      }
+      const snap = validSnaps[snapCursor];
+      levels = snap.strikes
+        .filter((s) => strikeSet.has(num(s.strike, 0)) || strikeSet.size === 0)
+        .map((s) => ({ price: num(s.strike, 0), value: num(s.netGex, 0) }));
+      colNetGex = num(snap.netGex, 0);
+      colMmPressure = Number.isFinite(Number(snap.mmPressure)) ? Number(snap.mmPressure) : colNetGex;
+    } else {
+      const byK = new Map();
+      for (const k of visibleStrikes) byK.set(k, 0);
+      let hedgeFlow = 0;
+      for (const cb of contractBuckets) {
+        const tYr = Math.max(1 / 3650, (cb.expMs - bar.time) / (365.25 * 86400000));
+        const st = Math.sqrt(tYr);
+        const d1 = (Math.log(px / cb.strike) + (rRate + 0.5 * cb.iv * cb.iv) * tYr) / (cb.iv * st);
+        const pdf = Math.exp(-0.5 * d1 * d1) / Math.sqrt(2 * Math.PI);
+        const gamma = pdf / (px * cb.iv * st);
+        const dealerSign = cb.side === "call" ? 1 : -1;
+        const gex = dealerSign * gamma * cb.oi * mult * px * px * 0.01;
+        byK.set(cb.strike, (byK.get(cb.strike) || 0) + gex);
+        colNetGex += gex;
+        // Forced hedging flow as spot drifts away from session open
+        hedgeFlow += dealerSign * gamma * cb.oi * mult * px * (px - openPx) * 0.045;
+      }
+      levels = Array.from(byK.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([price, value]) => ({ price, value: Number(value.toFixed(2)) }));
+      colMmPressure = colNetGex + hedgeFlow;
+    }
+
+    columns.push({ time: bar.time, spot: px, netGex: Number(colNetGex.toFixed(2)), levels });
+    mmPressure.push({ time: bar.time, value: Number(colMmPressure.toFixed(2)) });
+  }
+
+  // Compute smooth EMA signal curve on MM Pressure
+  const mmSignal = [];
+  let ema = mmPressure.length ? mmPressure[0].value : 0;
+  const kEma = 2 / (9 + 1);
+  for (let i = 0; i < mmPressure.length; i += 1) {
+    ema = i === 0 ? mmPressure[i].value : mmPressure[i].value * kEma + ema * (1 - kEma);
+    mmSignal.push({ time: mmPressure[i].time, value: Number(ema.toFixed(2)) });
+  }
+
+  const mmPressureSeries = mmPressure.map((p, idx) => ({
+    time: p.time,
+    value: p.value,
+    signal: mmSignal[idx]?.value ?? p.value,
+  }));
+
+  const modeLabel = chain?.is_sample
+    ? "Sample preview · connect Schwab, tastytrade, or Tradier for live SPX"
+    : validSnaps.length >= 2
+      ? `Live · ${validSnaps.length} snapshots recorded`
+      : usesSyntheticBars
+        ? "Live chain · Spot-repriced preview (loading intraday bars…)"
+        : "Live chain · Spot-repriced session curve (recording every 30s)";
+
+  return {
+    symbol: sym,
+    isCrypto,
+    bars: timelineBars,
+    strikes: visibleStrikes,
+    columns,
+    mmPressure,
+    mmSignal,
+    mmPressureSeries,
+    recordedCount: validSnaps.length,
+    firstRecordedIdx,
+    usesSyntheticBars,
+    modeLabel,
   };
 }
 
@@ -1078,7 +1675,7 @@ export function mount(container, ctx = {}) {
     manualBasisOffset: 0,
     smileHoverIdx: null,
     termHoverIdx: null,
-    loading: false,
+    loading: typeof ctx.getOptionsChain === "function",
     error: "",
     chain: buildFallbackOfflineChain(initialChainSym),
     selectedKey: "",
@@ -1093,7 +1690,19 @@ export function mount(container, ctx = {}) {
     screenerDelta: "all",
     screenerMinOi: 0,
     screenerMaxSpread: 0,
+    gexTf: "1m", // "1m" | "5m" | "15m"
+    gexPalette: "deepgamma", // "deepgamma" | "obsidian"
+    gexAutoRecord: true,
+    gexBars: [],
+    gexBarsSymbol: "",
+    gexBarsTf: "",
+    gexBarsLoading: false,
+    gexRecordedSnapshots: [],
+    gexLoadedSnapKey: "",
+    gexHover: null,
+    gexLastSurface: null,
   };
+  let gexPollTimer = null;
 
   function getStyles() {
     return `
@@ -1331,13 +1940,13 @@ export function mount(container, ctx = {}) {
         }
         .oh-kpis {
           display: grid;
-          grid-template-columns: repeat(4, minmax(0, 1fr));
+          grid-template-columns: repeat(3, minmax(0, 1fr));
           gap: 16px;
           padding: 16px 0;
           border-bottom: 1px solid var(--border-hairline, rgba(148,163,184,0.16));
         }
         @media (max-width: 960px) {
-          .oh-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+          .oh-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
         }
         @media (max-width: 640px) {
           .oh-wrap { padding: 14px 12px 24px; }
@@ -1352,6 +1961,7 @@ export function mount(container, ctx = {}) {
           .oh-subview-tabs::-webkit-scrollbar { display: none; }
           .oh-tab { white-space: nowrap; flex-shrink: 0; }
           .oh-select { max-width: 100%; }
+          .oh-input { max-width: 100%; }
         }
         .oh-kpi-label {
           font-size: 12px;
@@ -1399,6 +2009,61 @@ export function mount(container, ctx = {}) {
           font-size: 11px;
           color: var(--text-secondary, #A1A1AA);
           border-bottom: 1px solid var(--border-hairline, rgba(148,163,184,0.12));
+        }
+        .oh-gex-studio {
+          margin-top: 8px;
+          max-width: 100%;
+        }
+        .oh-gex-readout {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 6px 14px;
+          padding: 8px 0;
+          font-family: var(--font-mono, ui-monospace, monospace);
+          font-variant-numeric: tabular-nums;
+          font-size: 11px;
+          color: var(--text-secondary, #A1A1AA);
+          border-bottom: 1px solid var(--border-hairline, rgba(148,163,184,0.12));
+        }
+        .oh-gex-canvas-wrap {
+          position: relative;
+          width: 100%;
+          max-width: 100%;
+          height: 490px;
+          margin-top: 6px;
+          border: 1px solid var(--border-hairline, rgba(148,163,184,0.16));
+          border-radius: 6px;
+          overflow: hidden;
+          background: var(--bg-canvas, #07080C);
+        }
+        .oh-gex-canvas {
+          width: 100%;
+          height: 100%;
+          display: block;
+          cursor: crosshair;
+        }
+        .oh-gex-legend {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px 16px;
+          padding: 8px 0 2px;
+          font-size: 11px;
+          color: var(--text-muted, #71717A);
+        }
+        .oh-gex-swatch {
+          display: inline-block;
+          width: 8px;
+          height: 8px;
+          border-radius: 2px;
+          margin-right: 4px;
+          vertical-align: -1px;
+        }
+        @media (max-width: 640px) {
+          .oh-gex-canvas-wrap { height: 420px; }
         }
         .oh-table-scroll {
           max-width: 100%;
@@ -1589,6 +2254,719 @@ export function mount(container, ctx = {}) {
         </div>
       </div>
     `;
+  }
+
+  function gexStorageKey(sym) {
+    const s = normSymbol(sym || state.symbol);
+    const day = marketTodayIso(isCryptoSymbol(s));
+    return `gex_intraday_v1:${s}:${day}`;
+  }
+
+  function renderIntradayGexView(analytics) {
+    const surface = computeIntradayGexSurface(
+      state.chain,
+      state.gexBars,
+      state.gexRecordedSnapshots,
+      { symbol: state.symbol, horizon: state.horizon, tf: state.gexTf }
+    );
+    state.gexLastSurface = surface;
+
+    const bm = analytics.optionsAnalytics?.basis_mapping;
+    const scalePrice = (px) => (state.basisMappingEnabled && bm?.supported ? mapLevelCashToFutures(px, bm) : px);
+    const tc = analytics.toCloseMove;
+    const lastMm = surface.mmPressure.length ? surface.mmPressure[surface.mmPressure.length - 1].value : analytics.totalNetGex;
+    const isObs = state.gexPalette === "obsidian";
+    const posSw = isObs ? "#6AB070" : "#2DD4BF";
+    const negSw = isObs ? "#CE6D51" : "#EC4899";
+
+    const tcText = tc
+      ? `${tc.labelPrefix} ±${fmtSpot(state.basisMappingEnabled && bm?.supported ? tc.moveUsd * bm.scale_factor : tc.moveUsd)} · Exp. move ~${fmtSpot(state.basisMappingEnabled && bm?.supported ? tc.fullDayUsd * bm.scale_factor : tc.fullDayUsd)}`
+      : "";
+
+    const readoutDefault = `${esc(state.basisMappingEnabled && bm?.supported ? bm.futures_symbol : state.symbol)} ${esc(state.gexTf)} · Spot ${esc(fmtSpot(scalePrice(analytics.spot)))} · MM Pressure ${esc(fmtUsdCompact(lastMm))}${tcText ? ` · ${esc(tcText)}` : ""}`;
+
+    return `
+      <div class="oh-gex-studio" id="oh-gex-studio">
+        <div class="oh-filters">
+          <div class="oh-filter-group">
+            ${[
+              ["1m", "1m"],
+              ["5m", "5m"],
+              ["15m", "15m"],
+            ]
+              .map(([k, lbl]) => `<button type="button" class="oh-tab${state.gexTf === k ? " active" : ""}" data-oh-gex-tf="${k}">${lbl}</button>`)
+              .join("")}
+          </div>
+          <div class="oh-filter-group">
+            ${[
+              ["0dte", "0DTE"],
+              ["1dte", "1DTE"],
+              ["next", "Next 2"],
+              ["1w", "1W"],
+              ["1m", "1M"],
+              ["all", "All"],
+            ]
+              .map(([k, lbl]) => `<button type="button" class="oh-tab${state.horizon === k ? " active" : ""}" data-oh-horizon="${k}">${lbl}</button>`)
+              .join("")}
+          </div>
+          <div class="oh-filter-group">
+            <button type="button" class="oh-tab${state.gexPalette === "deepgamma" ? " active" : ""}" data-oh-gex-pal="deepgamma">DeepGamma</button>
+            <button type="button" class="oh-tab${state.gexPalette === "obsidian" ? " active" : ""}" data-oh-gex-pal="obsidian">Obsidian</button>
+            <button type="button" class="oh-tab${state.gexAutoRecord ? " active" : ""}" id="oh-gex-autorec" style="margin-left:6px;">${state.gexAutoRecord ? "Auto 30s · On" : "Auto 30s · Off"}</button>
+            ${state.gexRecordedSnapshots.length ? `<button type="button" class="oh-tab" id="oh-gex-clear">Clear log (${state.gexRecordedSnapshots.length})</button>` : ""}
+          </div>
+        </div>
+
+        <div class="oh-gex-readout" id="oh-gex-readout">
+          <span id="oh-gex-readout-main" style="color:var(--text-primary,#F4F4F5);">${readoutDefault}</span>
+          <span>${esc(surface.modeLabel)}</span>
+        </div>
+
+        <div class="oh-gex-canvas-wrap" id="oh-gex-canvas-wrap">
+          <canvas class="oh-gex-canvas" id="oh-gex-canvas" aria-label="Intraday GEX Heatmap, MM Pressure, H-GEX and GEX Ladder"></canvas>
+        </div>
+
+        <div class="oh-gex-legend">
+          <div>
+            <span><i class="oh-gex-swatch" style="background:${negSw};"></i>Negative GEX (amplifying / continuation)</span>
+            <span style="margin-left:12px;"><i class="oh-gex-swatch" style="background:${posSw};"></i>Positive GEX (stabilizing / pin)</span>
+            <span style="margin-left:12px;"><i class="oh-gex-swatch" style="background:#E5C983;"></i>Dominant spot strike &amp; To-close EM</span>
+          </div>
+          <div>Hover chart for strike GEX, H-GEX &amp; MM Pressure</div>
+        </div>
+      </div>
+    `;
+  }
+
+  function drawIntradayGexCanvas(canvas, surface, analytics, hoverPt = null) {
+    if (!canvas || typeof canvas.getContext !== "function" || !surface) return;
+    let c2d = null;
+    try {
+      c2d = canvas.getContext("2d");
+    } catch {
+      return;
+    }
+    if (!c2d) return;
+
+    const wrap = canvas.parentElement;
+    const cssW = Math.max(300, Math.round(wrap?.clientWidth || canvas.clientWidth || 920));
+    const cssH = Math.max(360, Math.round(wrap?.clientHeight || canvas.clientHeight || 540));
+    const dpr = Math.min(2, (typeof window !== "undefined" && Number(window.devicePixelRatio)) || 1);
+    if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+      canvas.width = Math.round(cssW * dpr);
+      canvas.height = Math.round(cssH * dpr);
+    }
+    c2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const light = isLightThemeActive();
+    const isObs = state.gexPalette === "obsidian";
+    const bgCanvas = light ? "#F6F2E7" : "#07080C";
+    const bgSub = light ? "#EDE7D7" : "#090A0F";
+    const hairline = light ? "rgba(20, 21, 18, 0.14)" : "rgba(255, 255, 255, 0.09)";
+    const guideLine = light ? "rgba(20, 21, 18, 0.09)" : "rgba(255, 255, 255, 0.07)";
+    const textPrimary = light ? "#1B1E17" : "#F4F4F5";
+    const textMuted = light ? "#56594D" : "#9CA3AF";
+    const goldHex = light ? "#8C6112" : "#E5C983";
+    const goldBright = light ? "#B47A10" : "#FACC15";
+    const posRgb = isObs
+      ? (light ? "47,97,52" : "106,176,112")
+      : (light ? "15,118,110" : "45,212,191");
+    const negRgb = isObs
+      ? (light ? "141,58,33" : "206,109,81")
+      : (light ? "190,24,93" : "236,72,153");
+    const posHex = isObs ? (light ? "#2F6134" : "#6AB070") : (light ? "#0F766E" : "#2DD4BF");
+    const negHex = isObs ? (light ? "#8D3A21" : "#CE6D51") : (light ? "#BE185D" : "#EC4899");
+
+    c2d.fillStyle = bgCanvas;
+    c2d.fillRect(0, 0, cssW, cssH);
+
+    const bm = analytics.optionsAnalytics?.basis_mapping;
+    const useBasis = Boolean(state.basisMappingEnabled && bm?.supported);
+    const mapPx = (v) => (useBasis ? mapLevelCashToFutures(v, bm) : v);
+
+    const compact = cssW < 620;
+    const axisW = compact ? 54 : 58;
+    const hGexW = compact ? 0 : Math.round(Math.min(112, Math.max(74, cssW * 0.115)));
+    const ladderW = compact ? Math.round(Math.min(110, cssW * 0.28)) : Math.round(Math.min(198, Math.max(136, cssW * 0.195)));
+    const mainW = Math.max(120, cssW - axisW - hGexW - ladderW);
+    const mainTop = 28;
+    const mainH = Math.round(cssH * (compact ? 0.67 : 0.72)) - mainTop;
+    const mmTop = mainTop + mainH;
+    const mmH = cssH - mmTop;
+    const axisLeft = mainW;
+    const hGexLeft = mainW + axisW;
+    const ladderLeft = hGexLeft + hGexW;
+
+    const bars = surface.bars || [];
+    const cols = surface.columns || [];
+    const strikeRows = (analytics.strikeGex || []).map((r) => ({
+      ...r,
+      dispStrike: mapPx(r.strike),
+    }));
+    const spotDisp = mapPx(analytics.spot);
+    const tc = analytics.toCloseMove;
+    const tcScale = useBasis ? bm.scale_factor : 1;
+    const tcUp = tc ? mapPx(tc.upper) : null;
+    const tcDn = tc ? mapPx(tc.lower) : null;
+
+    // Price domain encompassing bars, nearby strikes, and to-close band
+    let pMin = Infinity;
+    let pMax = -Infinity;
+    for (const b of bars) {
+      const hi = mapPx(b.high);
+      const lo = mapPx(b.low);
+      if (lo < pMin) pMin = lo;
+      if (hi > pMax) pMax = hi;
+    }
+    for (const r of strikeRows) {
+      if (spotDisp > 0 && Math.abs(r.dispStrike - spotDisp) <= Math.max(spotDisp * 0.035, (pMax - pMin) * 1.4 || spotDisp * 0.02)) {
+        if (r.dispStrike < pMin) pMin = r.dispStrike;
+        if (r.dispStrike > pMax) pMax = r.dispStrike;
+      }
+    }
+    if (tcUp && tcUp > pMax) pMax = tcUp;
+    if (tcDn && tcDn < pMin) pMin = tcDn;
+    if (!Number.isFinite(pMin) || !Number.isFinite(pMax) || pMax <= pMin) {
+      const c = spotDisp > 0 ? spotDisp : 100;
+      pMin = c * 0.99;
+      pMax = c * 1.01;
+    }
+    const padP = (pMax - pMin) * 0.08;
+    pMin -= padP;
+    pMax += padP;
+    const priceToY = (p) => mainTop + ((pMax - p) / (pMax - pMin)) * mainH;
+    const yToPrice = (y) => pMax - ((y - mainTop) / (mainH || 1)) * (pMax - pMin);
+
+    // 1. Main Panel: Time x Strike GEX Heatmap
+    const plotRightPad = compact ? 16 : 64;
+    const plotSpanW = Math.max(40, mainW - plotRightPad);
+    const idxToX = (idx) => (cols.length <= 1 ? plotSpanW * 0.5 : (idx / (cols.length - 1)) * plotSpanW);
+
+    let maxAbsHeat = 0;
+    for (const c of cols) {
+      for (const lv of c.levels || []) {
+        const a = Math.abs(num(lv.value, 0));
+        if (a > maxAbsHeat) maxAbsHeat = a;
+      }
+    }
+
+    c2d.save();
+    c2d.beginPath();
+    c2d.rect(0, mainTop, mainW, mainH);
+    c2d.clip();
+
+    if (maxAbsHeat > 0 && cols.length) {
+      for (let ci = 0; ci < cols.length; ci += 1) {
+        const xC = idxToX(ci);
+        const xPrev = ci > 0 ? (idxToX(ci - 1) + xC) * 0.5 : 0;
+        const xNext = ci + 1 < cols.length ? (xC + idxToX(ci + 1)) * 0.5 : mainW;
+        const colW = Math.max(2, xNext - xPrev + 0.6);
+        const lvls = (cols[ci].levels || []).map((lv) => ({ price: mapPx(lv.price), value: lv.value })).sort((a, b) => a.price - b.price);
+        for (let li = 0; li < lvls.length; li += 1) {
+          const lv = lvls[li];
+          const val = num(lv.value, 0);
+          if (Math.abs(val) < maxAbsHeat * 0.03) continue;
+          const prevPx = li > 0 ? lvls[li - 1].price : lv.price - (lvls[li + 1] ? lvls[li + 1].price - lv.price : (pMax - pMin) * 0.04);
+          const nextPx = li + 1 < lvls.length ? lvls[li + 1].price : lv.price + (lvls[li - 1] ? lv.price - lvls[li - 1].price : (pMax - pMin) * 0.04);
+          const yTop = priceToY((lv.price + nextPx) * 0.5);
+          const yBot = priceToY((lv.price + prevPx) * 0.5);
+          const bandTop = Math.min(yTop, yBot);
+          const bandH = Math.max(5, Math.abs(yBot - yTop) * 1.15);
+          if (bandTop + bandH < mainTop || bandTop > mainTop + mainH) continue;
+          const norm = Math.pow(Math.min(1, Math.abs(val) / maxAbsHeat), 0.62);
+          const maxA = light ? 0.55 : 0.72;
+          const alpha = Number((0.06 + norm * maxA).toFixed(3));
+          const rgb = val >= 0 ? posRgb : negRgb;
+          const grad = c2d.createLinearGradient(0, bandTop, 0, bandTop + bandH);
+          grad.addColorStop(0, `rgba(${rgb}, 0)`);
+          grad.addColorStop(0.5, `rgba(${rgb}, ${alpha})`);
+          grad.addColorStop(1, `rgba(${rgb}, 0)`);
+          c2d.fillStyle = grad;
+          c2d.fillRect(xPrev, bandTop, colW, bandH);
+        }
+      }
+    }
+
+    // Subtle horizontal price grid
+    const gridSteps = 8;
+    const rawStep = (pMax - pMin) / gridSteps;
+    const pow10 = Math.pow(10, Math.floor(Math.log10(Math.max(1e-6, rawStep))));
+    const niceMult = rawStep / pow10 >= 5 ? 5 : rawStep / pow10 >= 2 ? 2 : 1;
+    const priceStep = niceMult * pow10;
+    const firstTick = Math.ceil(pMin / priceStep) * priceStep;
+    c2d.strokeStyle = guideLine;
+    c2d.lineWidth = 1;
+    for (let tick = firstTick; tick <= pMax; tick += priceStep) {
+      const y = Math.round(priceToY(tick)) + 0.5;
+      c2d.beginPath();
+      c2d.moveTo(0, y);
+      c2d.lineTo(mainW, y);
+      c2d.stroke();
+    }
+
+    // Live recording boundary tick if real recorded snapshots began mid-session
+    if (surface.firstRecordedIdx > 0 && surface.firstRecordedIdx < cols.length) {
+      const rx = Math.round(idxToX(surface.firstRecordedIdx)) + 0.5;
+      c2d.save();
+      c2d.setLineDash([4, 4]);
+      c2d.strokeStyle = light ? "rgba(140, 97, 18, 0.65)" : "rgba(229, 201, 131, 0.55)";
+      c2d.beginPath();
+      c2d.moveTo(rx, mainTop);
+      c2d.lineTo(rx, mainTop + mainH);
+      c2d.stroke();
+      c2d.setLineDash([]);
+      c2d.font = '600 9px "JetBrains Mono", ui-monospace, monospace';
+      c2d.fillStyle = goldHex;
+      c2d.textAlign = "left";
+      c2d.textBaseline = "top";
+      c2d.fillText("Live capture", Math.min(mainW - 76, rx + 4), mainTop + 4);
+      c2d.restore();
+    }
+
+    // Expected Move / To Close reference lines
+    if (tc && tcUp && tcDn) {
+      const yUp = Math.round(priceToY(tcUp)) + 0.5;
+      const yDn = Math.round(priceToY(tcDn)) + 0.5;
+      const dispTcMove = Number((tc.moveUsd * tcScale).toFixed(1));
+      const dispFullMove = Number((tc.fullDayUsd * tcScale).toFixed(1));
+      c2d.save();
+      c2d.strokeStyle = goldBright;
+      c2d.lineWidth = 1.25;
+      c2d.setLineDash([3, 3]);
+      c2d.beginPath();
+      c2d.moveTo(0, yUp);
+      c2d.lineTo(mainW, yUp);
+      c2d.stroke();
+      c2d.setLineDash([]);
+      c2d.beginPath();
+      c2d.moveTo(Math.max(0, plotSpanW - 32), yDn);
+      c2d.lineTo(mainW, yDn);
+      c2d.stroke();
+
+      c2d.font = '600 9.5px "JetBrains Mono", ui-monospace, monospace';
+      const lblUp = `${tc.labelPrefix} +${dispTcMove}`;
+      const lblEm = `Exp. move ~${dispFullMove}`;
+      const lblDn = `${tc.labelPrefix} -${dispTcMove}`;
+      const drawTag = (txt, y, bg, fg) => {
+        const tw = c2d.measureText(txt).width;
+        const tx = Math.max(4, mainW - tw - 8);
+        c2d.fillStyle = bg;
+        c2d.fillRect(tx - 3, y - 6, tw + 6, 12);
+        c2d.fillStyle = fg;
+        c2d.textAlign = "left";
+        c2d.textBaseline = "middle";
+        c2d.fillText(txt, tx, y);
+      };
+      drawTag(lblUp, yUp - 7, light ? "rgba(246,242,231,0.92)" : "rgba(15,15,20,0.86)", goldBright);
+      drawTag(lblEm, yUp + 6, light ? "rgba(246,242,231,0.92)" : "rgba(15,15,20,0.86)", textPrimary);
+      drawTag(lblDn, yDn, light ? "rgba(246,242,231,0.92)" : "rgba(15,15,20,0.86)", goldBright);
+      c2d.restore();
+    }
+
+    // Price line (segmented up green / down blue-cyan just like DeepGamma)
+    if (bars.length >= 2) {
+      c2d.save();
+      c2d.lineWidth = 1.65;
+      c2d.lineJoin = "round";
+      c2d.lineCap = "round";
+      for (let i = 1; i < bars.length; i += 1) {
+        const x0 = idxToX(i - 1);
+        const y0 = priceToY(mapPx(bars[i - 1].close));
+        const x1 = idxToX(i);
+        const y1 = priceToY(mapPx(bars[i].close));
+        const isUp = bars[i].close >= bars[i - 1].close;
+        c2d.strokeStyle = isUp ? (light ? "#15803D" : "#22C55E") : (light ? "#1D4ED8" : "#38BDF8");
+        c2d.beginPath();
+        c2d.moveTo(x0, y0);
+        c2d.lineTo(x1, y1);
+        c2d.stroke();
+      }
+      // Last spot callout badge at tip of series
+      const lastB = bars[bars.length - 1];
+      const lx = idxToX(bars.length - 1);
+      const ly = priceToY(mapPx(lastB.close));
+      c2d.fillStyle = "#38BDF8";
+      c2d.beginPath();
+      c2d.arc(lx, ly, 2.8, 0, Math.PI * 2);
+      c2d.fill();
+      const pxTxt = fmtSpot(mapPx(lastB.close));
+      c2d.font = '600 9.5px "JetBrains Mono", ui-monospace, monospace';
+      const tw = c2d.measureText(pxTxt).width;
+      const bx = Math.min(mainW - tw - 10, lx + 6);
+      c2d.fillStyle = light ? "#1D4ED8" : "#2563EB";
+      c2d.fillRect(bx, ly - 7, tw + 8, 14);
+      c2d.fillStyle = "#F8FAFC";
+      c2d.textAlign = "left";
+      c2d.textBaseline = "middle";
+      c2d.fillText(pxTxt, bx + 4, ly);
+      c2d.restore();
+    }
+    c2d.restore();
+
+    // 2. Price Y-Axis Gutter
+    c2d.save();
+    c2d.fillStyle = bgCanvas;
+    c2d.fillRect(axisLeft, mainTop, axisW, mainH);
+    c2d.strokeStyle = hairline;
+    c2d.lineWidth = 1;
+    c2d.beginPath();
+    c2d.moveTo(Math.round(axisLeft) + 0.5, 0);
+    c2d.lineTo(Math.round(axisLeft) + 0.5, cssH);
+    c2d.stroke();
+    c2d.font = '500 9.5px "JetBrains Mono", ui-monospace, monospace';
+    c2d.fillStyle = textMuted;
+    c2d.textAlign = "center";
+    c2d.textBaseline = "middle";
+    for (let tick = firstTick; tick <= pMax; tick += priceStep) {
+      const y = priceToY(tick);
+      if (y < mainTop + 8 || y > mainTop + mainH - 8) continue;
+      c2d.fillText(tick >= 1000 ? tick.toFixed(0) : tick.toFixed(2), axisLeft + axisW * 0.5, y);
+    }
+    if (spotDisp > 0) {
+      const sy = Math.max(mainTop + 8, Math.min(mainTop + mainH - 8, priceToY(spotDisp)));
+      c2d.fillStyle = light ? "#1B1E17" : "#F4F4F5";
+      c2d.fillRect(axisLeft + 2, sy - 7, axisW - 4, 14);
+      c2d.fillStyle = light ? "#F6F2E7" : "#07080C";
+      c2d.font = `600 ${compact && spotDisp >= 10000 ? "8.5px" : "9.5px"} "JetBrains Mono", ui-monospace, monospace`;
+      const spotAxisTxt = compact && spotDisp >= 10000 ? Math.round(spotDisp).toString() : spotDisp.toFixed(2);
+      c2d.fillText(spotAxisTxt, axisLeft + axisW * 0.5, sy);
+    }
+    c2d.restore();
+
+    // 3. Bottom-Left Panel: MM Pressure
+    c2d.save();
+    c2d.fillStyle = bgSub;
+    c2d.fillRect(0, mmTop, mainW + axisW, mmH);
+    c2d.strokeStyle = hairline;
+    c2d.lineWidth = 1;
+    c2d.beginPath();
+    c2d.moveTo(0, Math.round(mmTop) + 0.5);
+    c2d.lineTo(mainW + axisW, Math.round(mmTop) + 0.5);
+    c2d.stroke();
+
+    const mmPts = surface.mmPressure || [];
+    const sigPts = surface.mmSignal || [];
+    if (mmPts.length >= 2) {
+      let mMin = 0;
+      let mMax = 0;
+      for (const p of mmPts) {
+        if (p.value < mMin) mMin = p.value;
+        if (p.value > mMax) mMax = p.value;
+      }
+      if (Math.abs(mMax - mMin) < 1e-6) {
+        mMin -= 1e6;
+        mMax += 1e6;
+      }
+      const mPad = (mMax - mMin) * 0.12;
+      mMin -= mPad;
+      mMax += mPad;
+      const mPlotTop = mmTop + 16;
+      const mPlotH = Math.max(24, mmH - 22);
+      const valToMY = (v) => mPlotTop + ((mMax - v) / (mMax - mMin)) * mPlotH;
+      const lastMm = mmPts[mmPts.length - 1].value;
+      const isNegMm = lastMm < 0;
+      const lastX = idxToX(mmPts.length - 1);
+
+      c2d.save();
+      c2d.beginPath();
+      c2d.rect(0, mmTop + 1, mainW, mmH - 1);
+      c2d.clip();
+
+      // Luminous directional backdrop behind silhouette (matching DeepGamma MM Pressure)
+      const bgGrad = c2d.createLinearGradient(0, mPlotTop, 0, mPlotTop + mPlotH);
+      if (isNegMm) {
+        bgGrad.addColorStop(0, `rgba(${negRgb}, ${light ? 0.42 : 0.72})`);
+        bgGrad.addColorStop(1, `rgba(${negRgb}, ${light ? 0.16 : 0.24})`);
+      } else {
+        bgGrad.addColorStop(0, `rgba(${posRgb}, ${light ? 0.42 : 0.70})`);
+        bgGrad.addColorStop(1, `rgba(${posRgb}, ${light ? 0.14 : 0.22})`);
+      }
+      c2d.fillStyle = bgGrad;
+      c2d.fillRect(0, mPlotTop, Math.max(10, lastX), mPlotH);
+
+      // Cutout silhouette beneath curve
+      c2d.beginPath();
+      c2d.moveTo(0, mPlotTop + mPlotH);
+      for (let i = 0; i < mmPts.length; i += 1) {
+        c2d.lineTo(idxToX(i), valToMY(mmPts[i].value));
+      }
+      c2d.lineTo(lastX, mPlotTop + mPlotH);
+      c2d.closePath();
+      c2d.fillStyle = bgCanvas;
+      c2d.fill();
+
+      // Zero line
+      if (mMin < 0 && mMax > 0) {
+        const zy = Math.round(valToMY(0)) + 0.5;
+        c2d.setLineDash([3, 3]);
+        c2d.strokeStyle = hairline;
+        c2d.beginPath();
+        c2d.moveTo(0, zy);
+        c2d.lineTo(mainW, zy);
+        c2d.stroke();
+        c2d.setLineDash([]);
+      }
+
+      // Main pressure edge + thin gold EMA signal curve
+      c2d.beginPath();
+      c2d.strokeStyle = isNegMm ? negHex : posHex;
+      c2d.lineWidth = 1.4;
+      mmPts.forEach((p, idx) => (idx === 0 ? c2d.moveTo(idxToX(idx), valToMY(p.value)) : c2d.lineTo(idxToX(idx), valToMY(p.value))));
+      c2d.stroke();
+
+      c2d.beginPath();
+      c2d.strokeStyle = goldBright;
+      c2d.lineWidth = 1.1;
+      sigPts.forEach((p, idx) => (idx === 0 ? c2d.moveTo(idxToX(idx), valToMY(p.value)) : c2d.lineTo(idxToX(idx), valToMY(p.value))));
+      c2d.stroke();
+      c2d.restore();
+
+      // Right-edge MM Pressure axis ticks
+      c2d.font = '500 9.5px "JetBrains Mono", ui-monospace, monospace';
+      c2d.fillStyle = textMuted;
+      c2d.textAlign = "center";
+      c2d.textBaseline = "middle";
+      const ticks = [mMax, (mMax + mMin) * 0.5, mMin];
+      for (const tv of ticks) {
+        const ty = Math.max(mPlotTop + 4, Math.min(mPlotTop + mPlotH - 4, valToMY(tv)));
+        c2d.fillText(fmtGexCompact(tv), axisLeft + axisW * 0.5, ty);
+      }
+    }
+    c2d.font = '600 10px "Inter", system-ui, sans-serif';
+    c2d.fillStyle = textPrimary;
+    c2d.textAlign = "left";
+    c2d.textBaseline = "top";
+    c2d.fillText("MM Pressure", 8, mmTop + 4);
+    c2d.restore();
+
+    // 4. Center-Right Panel: H - GEX Smooth Hedging Distribution Curve
+    if (hGexW > 0) {
+      c2d.save();
+      c2d.fillStyle = bgCanvas;
+      c2d.fillRect(hGexLeft, 0, hGexW, cssH);
+      c2d.strokeStyle = hairline;
+      c2d.lineWidth = 1;
+      c2d.beginPath();
+      c2d.moveTo(Math.round(hGexLeft) + 0.5, 0);
+      c2d.lineTo(Math.round(hGexLeft) + 0.5, cssH);
+      c2d.stroke();
+
+      c2d.font = '600 9.5px "JetBrains Mono", ui-monospace, monospace';
+      c2d.fillStyle = textMuted;
+      c2d.textAlign = "center";
+      c2d.textBaseline = "top";
+      c2d.fillText("H - GEX", hGexLeft + hGexW * 0.5, 4);
+
+      let maxAbsH = 0;
+      for (const r of strikeRows) maxAbsH = Math.max(maxAbsH, Math.abs(num(r.hGex, 0)));
+      if (maxAbsH > 0 && strikeRows.length >= 2) {
+        const baseX = Math.round(hGexLeft + hGexW * 0.28) + 0.5;
+        const maxSpan = Math.max(18, hGexW * 0.62);
+        const pts = strikeRows
+          .map((r) => ({ y: priceToY(r.dispStrike), val: num(r.hGex, 0) }))
+          .filter((p) => p.y >= mainTop - 30 && p.y <= mainTop + mainH + 30)
+          .sort((a, b) => a.y - b.y);
+        if (pts.length >= 2) {
+          const domNeg = pts.reduce((acc, p) => acc + p.val, 0) < 0;
+          const rgb = domNeg ? negRgb : posRgb;
+          c2d.save();
+          c2d.beginPath();
+          c2d.rect(hGexLeft + 1, mainTop, hGexW - 2, mainH);
+          c2d.clip();
+
+          // Filled smooth curve
+          c2d.beginPath();
+          c2d.moveTo(baseX, pts[0].y);
+          for (let i = 0; i < pts.length; i += 1) {
+            const pxX = baseX + (Math.abs(pts[i].val) / maxAbsH) * maxSpan;
+            if (i === 0) {
+              c2d.lineTo(pxX, pts[i].y);
+            } else {
+              const prevX = baseX + (Math.abs(pts[i - 1].val) / maxAbsH) * maxSpan;
+              c2d.quadraticCurveTo(prevX, pts[i - 1].y, (prevX + pxX) * 0.5, (pts[i - 1].y + pts[i].y) * 0.5);
+            }
+          }
+          const lastP = pts[pts.length - 1];
+          c2d.lineTo(baseX + (Math.abs(lastP.val) / maxAbsH) * maxSpan, lastP.y);
+          c2d.lineTo(baseX, lastP.y);
+          c2d.closePath();
+          const hGrad = c2d.createLinearGradient(baseX, 0, hGexLeft + hGexW, 0);
+          hGrad.addColorStop(0, `rgba(${rgb}, 0.08)`);
+          hGrad.addColorStop(1, `rgba(${rgb}, ${light ? 0.52 : 0.72})`);
+          c2d.fillStyle = hGrad;
+          c2d.fill();
+          c2d.strokeStyle = `rgba(${rgb}, 0.9)`;
+          c2d.lineWidth = 1.25;
+          c2d.stroke();
+
+          // Dotted gold inner contour
+          c2d.beginPath();
+          c2d.setLineDash([2, 3]);
+          c2d.strokeStyle = goldBright;
+          c2d.lineWidth = 1;
+          pts.forEach((p, idx) => {
+            const gx = baseX + (Math.abs(p.val) / maxAbsH) * maxSpan * 0.55;
+            if (idx === 0) c2d.moveTo(gx, p.y);
+            else c2d.lineTo(gx, p.y);
+          });
+          c2d.stroke();
+          c2d.setLineDash([]);
+
+          // Spot pointer triangle/dot
+          if (spotDisp > 0) {
+            const sy = priceToY(spotDisp);
+            c2d.fillStyle = "#38BDF8";
+            c2d.beginPath();
+            c2d.arc(baseX + maxSpan * 0.88, sy, 3.2, 0, Math.PI * 2);
+            c2d.fill();
+          }
+          c2d.restore();
+        }
+      }
+      c2d.restore();
+    }
+
+    // 5. Far-Right Panel: GEX (MM) Signed Strike-Level Ladder
+    c2d.save();
+    c2d.fillStyle = bgCanvas;
+    c2d.fillRect(ladderLeft, 0, ladderW, cssH);
+    c2d.strokeStyle = hairline;
+    c2d.lineWidth = 1;
+    c2d.beginPath();
+    c2d.moveTo(Math.round(ladderLeft) + 0.5, 0);
+    c2d.lineTo(Math.round(ladderLeft) + 0.5, cssH);
+    c2d.stroke();
+
+    c2d.font = '600 9.5px "JetBrains Mono", ui-monospace, monospace';
+    c2d.fillStyle = textMuted;
+    c2d.textAlign = "center";
+    c2d.textBaseline = "top";
+    c2d.fillText("GEX (MM)", ladderLeft + ladderW * 0.5, 4);
+
+    const zeroX = Math.round(ladderLeft + ladderW * 0.60) + 0.5;
+    const negSpan = Math.max(24, zeroX - ladderLeft - 8);
+    const posSpan = Math.max(18, cssW - zeroX - 8);
+
+    // H / M / 0 / M / H guide lines on row 2 below header (zero header collision)
+    const guides = [
+      [ladderLeft + 10, "H"],
+      [ladderLeft + negSpan * 0.52, "M"],
+      [zeroX, ""],
+      [zeroX + posSpan * 0.55, "M"],
+      [cssW - 10, "H"],
+    ];
+    c2d.font = '500 8.5px "JetBrains Mono", ui-monospace, monospace';
+    for (const [gx, gLbl] of guides) {
+      c2d.strokeStyle = gLbl ? guideLine : hairline;
+      c2d.beginPath();
+      c2d.moveTo(Math.round(gx) + 0.5, mainTop);
+      c2d.lineTo(Math.round(gx) + 0.5, mainTop + mainH);
+      c2d.stroke();
+      if (gLbl && !compact) {
+        c2d.fillStyle = textMuted;
+        c2d.textAlign = "center";
+        c2d.textBaseline = "top";
+        c2d.fillText(gLbl, gx, 16);
+      }
+    }
+
+    let maxAbsNet = 0;
+    for (const r of strikeRows) maxAbsNet = Math.max(maxAbsNet, Math.abs(num(r.netGex, 0)));
+    if (maxAbsNet > 0) {
+      const barH = Math.max(6, Math.min(14, Math.round(mainH / Math.max(18, strikeRows.length * 1.35))));
+      let lastLblY = -999;
+      c2d.font = '600 9px "JetBrains Mono", ui-monospace, monospace';
+      for (const r of strikeRows) {
+        const y = priceToY(r.dispStrike);
+        if (y < mainTop + 4 || y > mainTop + mainH - 4) continue;
+        const nv = num(r.netGex, 0);
+        if (Math.abs(nv) < maxAbsNet * 0.015) continue;
+        const frac = Math.min(1, Math.abs(nv) / maxAbsNet);
+        const by = Math.round(y - barH * 0.5);
+        const isGold = Boolean(r.highlight);
+        const barW = nv >= 0 ? Math.max(2, Math.round(frac * posSpan)) : Math.max(2, Math.round(frac * negSpan));
+        const barX = nv >= 0 ? Math.round(zeroX) + 1 : Math.round(zeroX) - barW;
+        c2d.fillStyle = isGold
+          ? (light ? "rgba(180, 122, 16, 0.90)" : "rgba(234, 179, 8, 0.88)")
+          : nv >= 0
+            ? `rgba(${posRgb}, ${light ? 0.72 : 0.78})`
+            : `rgba(${negRgb}, ${light ? 0.72 : 0.82})`;
+        c2d.fillRect(barX, by, barW, barH);
+        if (isGold) {
+          c2d.strokeStyle = goldBright;
+          c2d.strokeRect(barX, by, barW, barH);
+        }
+        if (r.label && (isGold || frac >= 0.16) && Math.abs(y - lastLblY) >= 12) {
+          lastLblY = y;
+          const lw = c2d.measureText(r.label).width;
+          c2d.textBaseline = "middle";
+          const fitsInside = barW >= lw + 8 && barH >= 9;
+          if (fitsInside) {
+            c2d.fillStyle = isGold ? (light ? "#FBF8F0" : "#07080C") : (light ? "#FBF8F0" : "#07080C");
+            c2d.textAlign = nv >= 0 ? "right" : "left";
+            c2d.fillText(r.label, nv >= 0 ? barX + barW - 4 : barX + 4, y);
+          } else {
+            c2d.fillStyle = isGold ? goldBright : textPrimary;
+            if (nv >= 0) {
+              const outX = barX + barW + 3;
+              if (outX + lw <= cssW - 3) {
+                c2d.textAlign = "left";
+                c2d.fillText(r.label, outX, y);
+              } else {
+                c2d.textAlign = "right";
+                c2d.fillText(r.label, cssW - 3, y);
+              }
+            } else {
+              const outX = barX - 3;
+              if (outX - lw >= ladderLeft + 3) {
+                c2d.textAlign = "right";
+                c2d.fillText(r.label, outX, y);
+              } else {
+                c2d.textAlign = "left";
+                c2d.fillText(r.label, ladderLeft + 3, y);
+              }
+            }
+          }
+        }
+      }
+    }
+    c2d.restore();
+
+    // 6. Interactive Crosshair overlay + Readout update
+    if (hoverPt && hoverPt.x >= 0 && hoverPt.x <= mainW && hoverPt.y >= mainTop && hoverPt.y <= cssH) {
+      c2d.save();
+      c2d.setLineDash([3, 3]);
+      c2d.strokeStyle = light ? "rgba(27,30,23,0.45)" : "rgba(244,244,245,0.40)";
+      c2d.lineWidth = 1;
+      c2d.beginPath();
+      c2d.moveTo(Math.round(hoverPt.x) + 0.5, mainTop);
+      c2d.lineTo(Math.round(hoverPt.x) + 0.5, cssH);
+      if (hoverPt.y <= mainTop + mainH) {
+        c2d.moveTo(0, Math.round(hoverPt.y) + 0.5);
+        c2d.lineTo(cssW, Math.round(hoverPt.y) + 0.5);
+      }
+      c2d.stroke();
+      c2d.restore();
+
+      const colIdx = Math.max(0, Math.min(cols.length - 1, Math.round((hoverPt.x / (plotSpanW || 1)) * Math.max(1, cols.length - 1))));
+      const col = cols[colIdx];
+      const mmV = surface.mmPressure?.[colIdx]?.value ?? 0;
+      const hoverPx = hoverPt.y <= mainTop + mainH ? yToPrice(hoverPt.y) : mapPx(col?.spot || analytics.spot);
+      let nearStrike = null;
+      let bestDist = Infinity;
+      for (const r of strikeRows) {
+        const d = Math.abs(r.dispStrike - hoverPx);
+        if (d < bestDist) {
+          bestDist = d;
+          nearStrike = r;
+        }
+      }
+      const readoutEl = container.querySelector("#oh-gex-readout-main");
+      if (readoutEl && col) {
+        const tsStr = new Date(col.time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        readoutEl.textContent = `${tsStr} · Price ${fmtSpot(mapPx(col.spot))} · Strike ${nearStrike ? fmtStrike(nearStrike.dispStrike) : "—"} Net GEX ${nearStrike ? fmtUsdCompact(nearStrike.netGex) : "—"} · H-GEX ${nearStrike ? fmtUsdCompact(nearStrike.hGex) : "—"} · MM Pressure ${fmtUsdCompact(mmV)}`;
+      }
+    }
   }
 
   function renderSmileView(analytics) {
@@ -1816,19 +3194,19 @@ export function mount(container, ctx = {}) {
         : term.find((t) => t.expiration === oa.active_expiration) || term[0];
     const scale = state.basisMappingEnabled && oa.basis_mapping.supported ? oa.basis_mapping.scale_factor : 1;
     const hoverMoveScaled = hoverRow.expected_move_usd * scale;
-    const termReadoutText = `${fmtExpShort(hoverRow.expiration)} (${Math.round(hoverRow.dte)}d) · ATM IV ${(hoverRow.atm_iv * 100).toFixed(2)}% · EM ±1σ ${state.basisMappingEnabled ? `${hoverMoveScaled.toFixed(2)} pts` : `$${hoverMoveScaled.toFixed(2)}`} (±${hoverRow.expected_move_pct.toFixed(2)}%)`;
+    const termReadoutText = `${fmtExpShort(hoverRow.expiration)} (${hoverRow.exp_bucket === "0dte" ? "0DTE" : hoverRow.exp_bucket === "1dte" ? "1DTE" : `${Math.round(hoverRow.dte)}d`}) · ATM IV ${(hoverRow.atm_iv * 100).toFixed(2)}% · EM ±1σ ${state.basisMappingEnabled ? `${hoverMoveScaled.toFixed(2)} pts` : `$${hoverMoveScaled.toFixed(2)}`} (±${hoverRow.expected_move_pct.toFixed(2)}%) · ±2σ ${state.basisMappingEnabled ? `${(hoverMoveScaled * 2).toFixed(2)} pts` : `$${(hoverMoveScaled * 2).toFixed(2)}`}`;
 
     return `
       <div class="oh-exp-section">
         <div class="oh-exp-head">
-          <div class="oh-exp-title">IV Term Structure & Expected Move (±1σ)</div>
+          <div class="oh-exp-title">IV Term Structure & Expected Move (±1σ / ±2σ)</div>
           <div class="oh-legend">
             <span><i class="oh-dot" style="background:${regime.dot};"></i>${esc(regime.label)}</span>
           </div>
         </div>
         <div class="oh-inspector" id="oh-term-readout">
           <span>${esc(termReadoutText)}</span>
-          <span>Click any row to focus EM ±1σ horizon</span>
+          <span>Click any row to focus EM ±1σ/±2σ horizon</span>
         </div>
         <div class="oh-svg-wrap">
           <svg id="oh-term-svg" viewBox="0 0 ${W} ${H}" width="100%" aria-label="IV Term Structure Curve">
@@ -1839,7 +3217,7 @@ export function mount(container, ctx = {}) {
               .map(
                 (p) => `
               <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="${p.t.expiration === oa.active_expiration ? "var(--oh-gold-ink)" : "var(--oh-sky-ink)"}" />
-              <text x="${p.x.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="var(--text-secondary, #A1A1AA)" font-size="10" font-family="ui-monospace, monospace">${Math.round(p.t.dte)}d</text>
+              <text x="${p.x.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="var(--text-secondary, #A1A1AA)" font-size="10" font-family="ui-monospace, monospace">${p.t.exp_bucket === "0dte" ? "0D" : p.t.exp_bucket === "1dte" ? "1D" : `${Math.round(p.t.dte)}d`}</text>
               <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="12" fill="transparent" data-term-idx="${p.idx}" style="cursor:pointer;" />
             `
               )
@@ -1856,6 +3234,7 @@ export function mount(container, ctx = {}) {
                 <th>25Δ RR</th>
                 <th>25Δ BF</th>
                 <th>EM ±1σ (${state.basisMappingEnabled ? "pts" : "$"})</th>
+                <th>EM ±2σ (${state.basisMappingEnabled ? "pts" : "$"})</th>
                 <th>EM ±1σ (%)</th>
                 <th>Straddle Mid</th>
               </tr>
@@ -1867,14 +3246,16 @@ export function mount(container, ctx = {}) {
                   const emScaled = r.expected_move_usd * scale;
                   const rrStr = r.rr_25d !== null && r.rr_25d !== undefined ? `${r.rr_25d >= 0 ? "+" : ""}${r.rr_25d.toFixed(2)}` : "—";
                   const bfStr = r.bf_25d !== null && r.bf_25d !== undefined ? `${r.bf_25d >= 0 ? "+" : ""}${r.bf_25d.toFixed(2)}` : "—";
+                  const dteLbl = r.exp_bucket === "0dte" ? `0D (${r.dte.toFixed(2)})` : r.exp_bucket === "1dte" ? `1D (${r.dte.toFixed(2)})` : r.dte >= 1 ? Math.round(r.dte) : r.dte.toFixed(2);
                   return `
                 <tr class="oh-term-row${isAct ? " active" : ""}" data-term-exp="${esc(r.expiration)}">
                   <td class="oh-sticky">${esc(fmtExpShort(r.expiration))} (${esc(r.expiration)})</td>
-                  <td>${esc(r.dte >= 1 ? Math.round(r.dte) : r.dte.toFixed(2))}</td>
+                  <td>${esc(dteLbl)}</td>
                   <td class="oh-sky">${esc(`${(r.atm_iv * 100).toFixed(2)}%`)}</td>
                   <td class="${Number(r.rr_25d || 0) >= 0 ? "oh-pos" : "oh-neg"}">${esc(rrStr)}</td>
                   <td>${esc(bfStr)}</td>
                   <td>${esc(state.basisMappingEnabled ? `±${emScaled.toFixed(2)}` : `±$${emScaled.toFixed(2)}`)}</td>
+                  <td>${esc(state.basisMappingEnabled ? `±${(emScaled * 2).toFixed(2)}` : `±$${(emScaled * 2).toFixed(2)}`)}</td>
                   <td>${esc(`±${r.expected_move_pct.toFixed(2)}%`)}</td>
                   <td>${esc(r.straddle_mid > 0 ? `$${r.straddle_mid.toFixed(2)}` : "—")}</td>
                 </tr>`;
@@ -1891,17 +3272,27 @@ export function mount(container, ctx = {}) {
     const rows = analytics.expSummary || [];
     if (!rows.length) return "";
     const isGex = state.metric === "gex";
+    const isDex = state.metric === "dex";
+    const isVanna = state.metric === "vanna";
+    const isCharm = state.metric === "charm";
+    const isDollarGreek = isGex || isDex || isVanna || isCharm;
     const isOi = state.metric === "oi";
     const title = isGex
       ? "Gamma exposure by expiration"
-      : isOi
-        ? "Open interest by expiration"
-        : "Volume by expiration";
+      : isDex
+        ? "Delta exposure (DEX) by expiration"
+        : isVanna
+          ? "Vanna exposure by expiration"
+          : isCharm
+            ? "Charm exposure by expiration"
+            : isOi
+              ? "Open interest by expiration"
+              : "Volume by expiration";
 
     const vals = rows.map((r) => ({
       exp: r.exp,
-      c: isGex ? Math.abs(r.callGex) : isOi ? r.callOi : r.callVol,
-      p: isGex ? Math.abs(r.putGex) : isOi ? r.putOi : r.putVol,
+      c: isGex ? Math.abs(r.callGex) : isDex ? Math.abs(r.callDex) : isVanna ? Math.abs(r.callVanna) : isCharm ? Math.abs(r.callCharm) : isOi ? r.callOi : r.callVol,
+      p: isGex ? Math.abs(r.putGex) : isDex ? Math.abs(r.putDex) : isVanna ? Math.abs(r.putVanna) : isCharm ? Math.abs(r.putCharm) : isOi ? r.putOi : r.putVol,
     }));
     const maxV = Math.max(1, ...vals.flatMap((v) => [v.c, v.p]));
     const W = Math.max(380, vals.length * 76);
@@ -1927,11 +3318,11 @@ export function mount(container, ctx = {}) {
         const cY = padT + chartH - cH;
         const pY = padT + chartH - pH;
         return `
-          <rect x="${(cx - barW - 2).toFixed(1)}" y="${cY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, cH).toFixed(1)}" fill="${isGex ? "var(--oh-pos-ink)" : "var(--oh-call-fill)"}" opacity="0.85" rx="2">
-            <title>${esc(fmtExpShort(v.exp))} Calls: ${esc(isGex ? fmtUsdCompact(v.c) : fmtNum(v.c))}</title>
+          <rect x="${(cx - barW - 2).toFixed(1)}" y="${cY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, cH).toFixed(1)}" fill="${isDollarGreek ? "var(--oh-pos-ink)" : "var(--oh-call-fill)"}" opacity="0.85" rx="2">
+            <title>${esc(fmtExpShort(v.exp))} Calls: ${esc(isDollarGreek ? fmtUsdCompact(v.c) : fmtNum(v.c))}</title>
           </rect>
           <rect x="${(cx + 2).toFixed(1)}" y="${pY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, pH).toFixed(1)}" fill="var(--oh-put-ink)" opacity="0.85" rx="2">
-            <title>${esc(fmtExpShort(v.exp))} Puts: ${esc(isGex ? fmtUsdCompact(-v.p) : fmtNum(v.p))}</title>
+            <title>${esc(fmtExpShort(v.exp))} Puts: ${esc(isDollarGreek ? fmtUsdCompact(-v.p) : fmtNum(v.p))}</title>
           </rect>
           <text x="${cx.toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="var(--text-secondary, #A1A1AA)" font-size="10" font-family="ui-monospace, monospace">${esc(fmtExpShort(v.exp))}</text>
         `;
@@ -1943,7 +3334,7 @@ export function mount(container, ctx = {}) {
         <div class="oh-exp-head">
           <div class="oh-exp-title">${esc(title)}</div>
           <div class="oh-legend">
-            <span><i class="oh-dot" style="background:${isGex ? "var(--oh-pos-ink)" : "var(--oh-call-fill)"};"></i>Calls</span>
+            <span><i class="oh-dot" style="background:${isDollarGreek ? "var(--oh-pos-ink)" : "var(--oh-call-fill)"};"></i>Calls</span>
             <span><i class="oh-dot" style="background:var(--oh-put-ink);"></i>Puts</span>
           </div>
         </div>
@@ -1962,7 +3353,7 @@ export function mount(container, ctx = {}) {
     if (!c) {
       return `
         <div class="oh-inspector" id="oh-inspector">
-          <span>Hover or click any cell to inspect Volume, Open Interest, IV, Delta, Gamma, and Net GEX.</span>
+          <span>Hover or click any cell to inspect Vol, OI, IV, Delta, Gamma, GEX, DEX, Vanna, and Charm.</span>
           <span>Total Vol ${esc(fmtNum(analytics.totalCallVol + analytics.totalPutVol))} · Total OI ${esc(fmtNum(analytics.totalCallOi + analytics.totalPutOi))}</span>
         </div>
       `;
@@ -1971,7 +3362,7 @@ export function mount(container, ctx = {}) {
     return `
       <div class="oh-inspector" id="oh-inspector">
         <span style="color:var(--text-primary,#F4F4F5);font-weight:600;">${esc(state.chain.symbol)} ${esc(fmtExpShort(c.expiration))} · ${esc(fmtStrike(c.strike))} ${sideLabel}</span>
-        <span>Vol ${esc(fmtNum(c.volume))} · OI ${esc(fmtNum(c.open_interest))} · Vol/OI ${esc(c.volOi ? c.volOi.toFixed(2) + "x" : "—")} · IV ${esc(c.iv ? (c.iv * 100).toFixed(1) + "%" : "—")} · Δ ${esc(c.delta.toFixed(2))} · Γ ${esc(c.gamma.toFixed(5))} · GEX ${esc(fmtUsdCompact(c.gex))}</span>
+        <span>Vol ${esc(fmtNum(c.volume))} · OI ${esc(fmtNum(c.open_interest))} · IV ${esc(c.iv ? (c.iv * 100).toFixed(1) + "%" : "—")} · Δ ${esc(c.delta.toFixed(2))} · Γ ${esc(c.gamma.toFixed(5))} · GEX ${esc(fmtUsdCompact(c.gex))} · DEX ${esc(fmtUsdCompact(c.dex))} · Vanna ${esc(fmtUsdCompact(c.vannaUsd))} · Charm ${esc(fmtUsdCompact(c.charmUsd))}</span>
       </div>
     `;
   }
@@ -2268,13 +3659,18 @@ export function mount(container, ctx = {}) {
     const totalCols = 1 + analytics.exps.length * colSpanPerExp;
 
     const isSample = Boolean(chain.is_sample);
-    const gateBlocked = isSample && state.provider !== "sample" && !state.allowSamplePreview;
+    const isConnectingNew = Boolean(
+      state.loading && (isSample || normSymbol(chain.symbol) !== state.symbol)
+    );
+    const gateBlocked = !isConnectingNew && isSample && state.provider !== "sample" && !state.allowSamplePreview;
     const isAirplaneGate = isSample && /airplane mode/i.test(String(chain.delayed_notice || ""));
-    const statusDotColor = isSample
-      ? "var(--text-muted, #A1A1AA)"
-      : chain.feed_mode === "delayed_15m" || chain.feed_mode === "byo_delayed"
-        ? "var(--oh-gold-ink)"
-        : "var(--oh-pos-ink)";
+    const statusDotColor = isConnectingNew
+      ? "var(--oh-gold-ink)"
+      : isSample
+        ? "var(--text-muted, #A1A1AA)"
+        : chain.feed_mode === "delayed_15m" || chain.feed_mode === "byo_delayed"
+          ? "var(--oh-gold-ink)"
+          : "var(--oh-pos-ink)";
     const feedModeSuffix =
       chain.feed_mode === "public_live" || chain.feed_mode === "byo_live"
         ? "Live"
@@ -2285,15 +3681,17 @@ export function mount(container, ctx = {}) {
             : isSample && !gateBlocked
               ? "Sample"
               : "";
-    const feedSummary = isSample
-      ? gateBlocked
-        ? isAirplaneGate
-          ? "Airplane Mode on"
-          : "Connect free data"
-        : "Offline Sample Snapshot"
-      : feedModeSuffix
-        ? `${chain.provider_label || chain.provider || "Options Feed"} · ${feedModeSuffix}`
-        : (chain.provider_label || chain.provider || "Options Feed");
+    const feedSummary = isConnectingNew
+      ? "Connecting…"
+      : isSample
+        ? gateBlocked
+          ? isAirplaneGate
+            ? "Airplane Mode on"
+            : "Connect free data"
+          : "Offline Sample Snapshot"
+        : feedModeSuffix
+          ? `${chain.provider_label || chain.provider || "Options Feed"} · ${feedModeSuffix}`
+          : (chain.provider_label || chain.provider || "Options Feed");
 
     const cwDist =
       analytics.callWall && analytics.spot > 0
@@ -2305,14 +3703,20 @@ export function mount(container, ctx = {}) {
         : "";
 
     const emMoveScaled = em ? (useBasis ? em.move_usd * bm.scale_factor : em.move_usd) : null;
+    const em2MoveScaled = emMoveScaled !== null ? emMoveScaled * 2 : null;
     const emValStr =
       em && emMoveScaled !== null
         ? `${useBasis ? `±${emMoveScaled.toFixed(2)} pts` : `±$${emMoveScaled.toFixed(2)}`}`
         : "—";
+    const em2ValStr =
+      em && em2MoveScaled !== null
+        ? `${useBasis ? `±${em2MoveScaled.toFixed(2)} pts` : `±$${em2MoveScaled.toFixed(2)}`}`
+        : "—";
     const emPctStr = em ? `±${em.move_pct.toFixed(1)}%` : "";
+    const emBucketLbl = em?.exp_bucket === "0dte" ? "0DTE" : em?.exp_bucket === "1dte" ? "1DTE" : `${em ? (em.dte >= 1 ? `${Math.round(em.dte)}d` : `${em.dte.toFixed(2)}d`) : ""}`;
     const emMetaStr = em
-      ? `${fmtExpShort(em.expiration)} · ${em.dte >= 1 ? Math.round(em.dte) : em.dte.toFixed(1)}d · IV ${(em.atm_iv * 100).toFixed(1)}%`
-      : "Front expiration 1σ";
+      ? `${fmtExpShort(em.expiration)} · ${emBucketLbl} · IV ${(em.atm_iv * 100).toFixed(1)}%`
+      : "Front expiration ±1σ / ±2σ";
 
     let spotInserted = false;
     const bodyRowsHtml = [];
@@ -2338,30 +3742,40 @@ export function mount(container, ctx = {}) {
 
       const dispK = useBasis ? mapValIfBasis(k, oa) : k;
       let cellsHtml = `<td class="oh-sticky">${esc(fmtStrike(dispK))}${wallMark}</td>`;
+      const isSignedGreek = state.metric === "gex" || state.metric === "dex" || state.metric === "vanna" || state.metric === "charm";
+      const metricValue = (cell) => {
+        if (!cell) return 0;
+        if (state.metric === "volume") return cell.volume;
+        if (state.metric === "oi") return cell.open_interest;
+        if (state.metric === "vol_oi") return cell.volOi;
+        if (state.metric === "dex") return cell.dex;
+        if (state.metric === "vanna") return cell.vannaUsd;
+        if (state.metric === "charm") return cell.charmUsd;
+        return cell.gex;
+      };
+      const metricMaxAbs =
+        state.metric === "dex"
+          ? analytics.maxAbsDex
+          : state.metric === "vanna"
+            ? analytics.maxAbsVanna
+            : state.metric === "charm"
+              ? analytics.maxAbsCharm
+              : analytics.maxAbsGex;
       for (const exp of analytics.exps) {
         if (showCalls) {
           const ck = `${k}|${exp}|call`;
           const cell = analytics.cellMap.get(ck);
-          const rawVal = !cell
-            ? 0
-            : state.metric === "volume"
-              ? cell.volume
-              : state.metric === "oi"
-                ? cell.open_interest
-                : state.metric === "vol_oi"
-                  ? cell.volOi
-                  : cell.gex;
+          const rawVal = metricValue(cell);
           const displayVal = !cell || Math.abs(rawVal) < 1e-9
             ? "—"
-            : state.metric === "gex"
+            : isSignedGreek
               ? fmtUsdCompact(rawVal)
               : state.metric === "vol_oi"
                 ? `${rawVal.toFixed(1)}x`
                 : fmtNum(rawVal);
-          const bg =
-            state.metric === "gex"
-              ? heatBg(rawVal, analytics.maxAbsGex, rawVal >= 0 ? "pos" : "neg", state.scale)
-              : heatBg(rawVal, state.metric === "vol_oi" ? Math.min(20, analytics.maxCallVal) : analytics.maxCallVal, "call", state.scale);
+          const bg = isSignedGreek
+            ? heatBg(rawVal, metricMaxAbs, rawVal >= 0 ? "pos" : "neg", state.scale)
+            : heatBg(rawVal, state.metric === "vol_oi" ? Math.min(20, analytics.maxCallVal) : analytics.maxCallVal, "call", state.scale);
           const selCls = state.selectedKey === ck ? " oh-selected" : "";
           const empCls = displayVal === "—" ? " oh-empty" : "";
           cellsHtml += `<td class="oh-cell oh-sep${selCls}${empCls}" data-cell-key="${esc(ck)}" style="background:${bg};">${esc(displayVal)}</td>`;
@@ -2369,26 +3783,17 @@ export function mount(container, ctx = {}) {
         if (showPuts) {
           const pk = `${k}|${exp}|put`;
           const cell = analytics.cellMap.get(pk);
-          const rawVal = !cell
-            ? 0
-            : state.metric === "volume"
-              ? cell.volume
-              : state.metric === "oi"
-                ? cell.open_interest
-                : state.metric === "vol_oi"
-                  ? cell.volOi
-                  : cell.gex;
+          const rawVal = metricValue(cell);
           const displayVal = !cell || Math.abs(rawVal) < 1e-9
             ? "—"
-            : state.metric === "gex"
+            : isSignedGreek
               ? fmtUsdCompact(rawVal)
               : state.metric === "vol_oi"
                 ? `${rawVal.toFixed(1)}x`
                 : fmtNum(rawVal);
-          const bg =
-            state.metric === "gex"
-              ? heatBg(rawVal, analytics.maxAbsGex, rawVal >= 0 ? "pos" : "neg", state.scale)
-              : heatBg(rawVal, state.metric === "vol_oi" ? Math.min(20, analytics.maxPutVal) : analytics.maxPutVal, "put", state.scale);
+          const bg = isSignedGreek
+            ? heatBg(rawVal, metricMaxAbs, rawVal >= 0 ? "pos" : "neg", state.scale)
+            : heatBg(rawVal, state.metric === "vol_oi" ? Math.min(20, analytics.maxPutVal) : analytics.maxPutVal, "put", state.scale);
           const selCls = state.selectedKey === pk ? " oh-selected" : "";
           const empCls = displayVal === "—" ? " oh-empty" : "";
           const sepCls = !showCalls ? " oh-sep" : "";
@@ -2414,7 +3819,9 @@ export function mount(container, ctx = {}) {
       { id: "okx", label: "OKX Public (Free)" },
       { id: "schwab", label: "Charles Schwab (BYO)" },
       { id: "tradier", label: "Tradier (BYO)" },
+      { id: "tastytrade", label: "tastytrade (BYO)" },
       { id: "alpaca", label: "Alpaca (BYO)" },
+      { id: "public", label: "Public.com (BYO)" },
       { id: "delayed_commercial", label: "OPRA 15m Delayed" },
       { id: "sample", label: "Offline Sample" },
     ];
@@ -2426,6 +3833,9 @@ export function mount(container, ctx = {}) {
             ["volume", "Volume"],
             ["oi", "Open interest"],
             ["gex", "Net GEX"],
+            ["dex", "Net DEX"],
+            ["vanna", "Vanna"],
+            ["charm", "Charm"],
             ["vol_oi", "Vol / OI"],
           ]
             .map(([k, lbl]) => `<button type="button" class="oh-tab${state.metric === k ? " active" : ""}" data-oh-metric="${k}">${lbl}</button>`)
@@ -2433,7 +3843,9 @@ export function mount(container, ctx = {}) {
         </div>
         <div class="oh-filter-group">
           ${[
-            ["next", "Next"],
+            ["0dte", "0DTE"],
+            ["1dte", "1DTE"],
+            ["next", "Next 2"],
             ["1w", "1W"],
             ["1m", "1M"],
             ["all", "All"],
@@ -2468,7 +3880,9 @@ export function mount(container, ctx = {}) {
       ${
         state.error
           ? `<div class="oh-notice" style="color:var(--neg,#CE6D51);">${esc(state.error)}</div>`
-          : ""
+          : analytics.horizonFallbackNotice
+            ? `<div class="oh-notice" id="oh-horizon-notice">${esc(analytics.horizonFallbackNotice)}</div>`
+            : ""
       }
 
       <div class="oh-table-scroll">
@@ -2498,15 +3912,17 @@ export function mount(container, ctx = {}) {
     `;
 
     const subViewContentHtml =
-      state.viewMode === "smile"
-        ? renderSmileView(analytics)
-        : state.viewMode === "term"
-          ? renderTermView(analytics)
-          : state.viewMode === "tape"
-            ? renderTapeView()
-            : state.viewMode === "screener"
-              ? renderScreenerView(analytics)
-              : heatmapViewHtml;
+      state.viewMode === "intraday_gex"
+        ? renderIntradayGexView(analytics)
+        : state.viewMode === "smile"
+          ? renderSmileView(analytics)
+          : state.viewMode === "term"
+            ? renderTermView(analytics)
+            : state.viewMode === "tape"
+              ? renderTapeView()
+              : state.viewMode === "screener"
+                ? renderScreenerView(analytics)
+                : heatmapViewHtml;
 
     container.innerHTML = `
       ${getStyles()}
@@ -2543,6 +3959,7 @@ export function mount(container, ctx = {}) {
           <div class="oh-subview-tabs">
             ${[
               ["heatmap", "Heatmap"],
+              ["intraday_gex", "Intraday GEX"],
               ["smile", "IV Smile"],
               ["term", "Term Structure"],
               ["tape", "Trade Tape"],
@@ -2552,7 +3969,7 @@ export function mount(container, ctx = {}) {
               .join("")}
           </div>
           <div class="oh-sub">
-            ${em ? `EM ±1σ: <strong class="oh-sky">${esc(emValStr)}</strong>${emPctStr ? ` (${esc(emPctStr)})` : ""}` : ""}
+            ${em ? `EM ±1σ: <strong class="oh-sky">${esc(emValStr)}</strong> · ±2σ: <strong class="oh-sky">${esc(em2ValStr)}</strong>${emPctStr ? ` (${esc(emPctStr)})` : ""} · P/C ${esc(analytics.pcRatio > 0 ? analytics.pcRatio.toFixed(2) : "—")}` : ""}
           </div>
         </div>
 
@@ -2560,32 +3977,41 @@ export function mount(container, ctx = {}) {
 
         <div class="oh-gate-stage">
           ${
-            gateBlocked
+            isConnectingNew
               ? `
-                <div class="oh-gate-overlay" id="oh-gate-overlay">
+                <div class="oh-gate-overlay" id="oh-loading-overlay">
                   <div class="oh-gate-card">
-                    <h2 class="oh-gate-title">${esc(isAirplaneGate ? "Airplane Mode is on" : `Connect free data for ${chain.symbol}`)}</h2>
-                    <p class="oh-gate-copy">${
-                      isAirplaneGate
-                        ? "Turn off Airplane Mode for live crypto options, preview the offline sample snapshot, or import a local CSV/JSON options snapshot."
-                        : `US equity options require a free personal feed key — Alpaca ($0, no deposit), Tradier Sandbox ($0, 15m delayed), or Charles Schwab ($0 with funded account).`
-                    }</p>
-                    <div class="oh-gate-actions">
-                      ${
-                        !isAirplaneGate
-                          ? `<button type="button" class="oh-btn oh-btn-primary" id="oh-gate-connect">Connect free data</button>`
-                          : ""
-                      }
-                      <button type="button" class="oh-btn" id="oh-gate-preview">Preview sample</button>
-                      <button type="button" class="oh-btn" id="oh-gate-btc">View live BTC-USD (Free)</button>
-                      <button type="button" class="oh-btn" id="oh-gate-import">Import CSV/JSON</button>
-                    </div>
+                    <h2 class="oh-gate-title">Loading ${esc(state.symbol)} options…</h2>
+                    <p class="oh-gate-copy">Fetching live chain, open interest, and dealer Greeks.</p>
                   </div>
                 </div>
               `
-              : ""
+              : gateBlocked
+                ? `
+                  <div class="oh-gate-overlay" id="oh-gate-overlay">
+                    <div class="oh-gate-card">
+                      <h2 class="oh-gate-title">${esc(isAirplaneGate ? "Airplane Mode is on" : `Connect free data for ${chain.symbol}`)}</h2>
+                      <p class="oh-gate-copy">${
+                        isAirplaneGate
+                          ? "Turn off Airplane Mode for live crypto options, preview the offline sample snapshot, or import a local CSV/JSON options snapshot."
+                          : `US equity options require a free personal feed key — tastytrade ($0), Alpaca ($0, no deposit), Tradier Sandbox ($0, 15m delayed), or Charles Schwab ($0 with funded account).`
+                      }</p>
+                      <div class="oh-gate-actions">
+                        ${
+                          !isAirplaneGate
+                            ? `<button type="button" class="oh-btn oh-btn-primary" id="oh-gate-connect">Connect free data</button>`
+                            : ""
+                        }
+                        <button type="button" class="oh-btn" id="oh-gate-preview">Preview sample</button>
+                        <button type="button" class="oh-btn" id="oh-gate-btc">View live BTC-USD (Free)</button>
+                        <button type="button" class="oh-btn" id="oh-gate-import">Import CSV/JSON</button>
+                      </div>
+                    </div>
+                  </div>
+                `
+                : ""
           }
-          <div class="${gateBlocked ? "oh-blurred" : ""}"${gateBlocked ? ' aria-hidden="true"' : ""}>
+          <div class="${gateBlocked || isConnectingNew ? "oh-blurred" : ""}"${gateBlocked || isConnectingNew ? ' aria-hidden="true"' : ""}>
             <div class="oh-kpis">
               <div>
                 <div class="oh-kpi-label">Call wall / Put wall</div>
@@ -2594,22 +4020,21 @@ export function mount(container, ctx = {}) {
                   <span style="color:var(--text-muted,#71717A);margin:0 4px;">/</span>
                   <span class="oh-neg">${esc(dispPutWall !== null ? fmtStrike(dispPutWall) : "—")}</span>
                 </div>
-                <div class="oh-kpi-meta">${cwDist || pwDist ? `${cwDist ? `CW ${cwDist}` : ""}${cwDist && pwDist ? " · " : ""}${pwDist ? `PW ${pwDist}` : ""}` : "Top gamma/OI concentration"}</div>
+                <div class="oh-kpi-meta">${cwDist || pwDist ? `${cwDist ? `CW ${cwDist}` : ""}${cwDist && pwDist ? " · " : ""}${pwDist ? `PW ${pwDist}` : ""} · ` : ""}0G ${esc(dispZeroGamma !== null ? fmtSpot(dispZeroGamma) : "—")} · MP ${esc(dispMaxPain !== null ? fmtStrike(dispMaxPain) : "—")}</div>
               </div>
               <div>
-                <div class="oh-kpi-label">Net gamma exposure</div>
-                <div class="oh-kpi-val ${analytics.totalNetGex >= 0 ? "oh-pos" : "oh-neg"}">${esc(fmtUsdCompact(analytics.totalNetGex))}</div>
-                <div class="oh-kpi-meta">Zero-gamma flip ${esc(dispZeroGamma !== null ? fmtSpot(dispZeroGamma) : "—")}</div>
+                <div class="oh-kpi-label">Dealer GEX / DEX</div>
+                <div class="oh-kpi-val">
+                  <span class="${analytics.totalNetGex >= 0 ? "oh-pos" : "oh-neg"}">${esc(fmtUsdCompact(analytics.totalNetGex))}</span>
+                  <span style="color:var(--text-muted,#71717A);margin:0 4px;">·</span>
+                  <span class="${analytics.totalDex >= 0 ? "oh-pos" : "oh-neg"}" style="font-size:14px;">${esc(fmtUsdCompact(analytics.totalDex))}</span>
+                </div>
+                <div class="oh-kpi-meta">Vanna ${esc(fmtUsdCompact(analytics.totalVanna))} · Charm ${esc(fmtUsdCompact(analytics.totalCharm))}</div>
               </div>
               <div>
-                <div class="oh-kpi-label">Put / Call ratio & Max pain</div>
-                <div class="oh-kpi-val">${esc(analytics.pcRatio > 0 ? analytics.pcRatio.toFixed(2) : "—")} <span class="oh-gold" style="font-size:14px;margin-left:6px;">${esc(dispMaxPain !== null ? fmtStrike(dispMaxPain) : "—")}</span></div>
-                <div class="oh-kpi-meta">Top vol magnet ${esc(dispTopVol !== null ? fmtStrike(dispTopVol) : "—")}</div>
-              </div>
-              <div>
-                <div class="oh-kpi-label">Expected move (±1σ)</div>
-                <div class="oh-kpi-val oh-sky">${esc(emValStr)} <span style="font-size:13px;font-weight:500;">${esc(emPctStr ? `(${emPctStr})` : "")}</span></div>
-                <div class="oh-kpi-meta">${esc(emMetaStr)}</div>
+                <div class="oh-kpi-label">Expected move (±1σ / ±2σ)</div>
+                <div class="oh-kpi-val oh-sky">${esc(emValStr)} <span style="font-size:12px;font-weight:500;">(${esc(em2ValStr)} 2σ)</span></div>
+                <div class="oh-kpi-meta">${esc(emMetaStr)}${emPctStr ? ` · ${esc(emPctStr)}` : ""} · Top Vol ${esc(dispTopVol !== null ? fmtStrike(dispTopVol) : "—")}</div>
               </div>
             </div>
 
@@ -2644,8 +4069,17 @@ export function mount(container, ctx = {}) {
     state.tapeData = null;
     state.tapeError = "";
     state.allowSamplePreview = false;
+    state.gexBars = [];
+    state.gexBarsSymbol = "";
+    state.gexRecordedSnapshots = [];
+    state.gexLoadedSnapKey = "";
+    state.gexHover = null;
     loadChain();
     if (state.viewMode === "tape") loadTape();
+    if (state.viewMode === "intraday_gex") {
+      void loadRecordedGexSnapshots();
+      void loadGexBars();
+    }
   }
 
   function bindEvents(analytics) {
@@ -2675,7 +4109,7 @@ export function mount(container, ctx = {}) {
       loadChain();
     });
 
-    on(container.querySelector("#oh-btn-refresh"), "click", () => loadChain());
+    on(container.querySelector("#oh-btn-refresh"), "click", () => loadChain({ forceRefresh: true }));
 
     container.querySelectorAll("[data-oh-view]").forEach((btn) => {
       on(btn, "click", () => {
@@ -2690,8 +4124,69 @@ export function mount(container, ctx = {}) {
         ) {
           void loadTape();
         }
+        if (state.viewMode === "intraday_gex") {
+          void loadRecordedGexSnapshots();
+          void loadGexBars();
+          syncGexAutoTimer();
+        } else {
+          syncGexAutoTimer();
+        }
       });
     });
+
+    if (state.viewMode === "intraday_gex") {
+      const gexCanvas = container.querySelector("#oh-gex-canvas");
+      if (gexCanvas && state.gexLastSurface) {
+        drawIntradayGexCanvas(gexCanvas, state.gexLastSurface, analytics, state.gexHover);
+        const onMove = (ev) => {
+          const rect = typeof gexCanvas.getBoundingClientRect === "function" ? gexCanvas.getBoundingClientRect() : null;
+          if (!rect) return;
+          const clientX = ev.touches?.[0]?.clientX ?? ev.clientX;
+          const clientY = ev.touches?.[0]?.clientY ?? ev.clientY;
+          state.gexHover = { x: clientX - rect.left, y: clientY - rect.top };
+          drawIntradayGexCanvas(gexCanvas, state.gexLastSurface, analytics, state.gexHover);
+        };
+        on(gexCanvas, "mousemove", onMove);
+        on(gexCanvas, "touchstart", onMove);
+        on(gexCanvas, "mouseleave", () => {
+          state.gexHover = null;
+          drawIntradayGexCanvas(gexCanvas, state.gexLastSurface, analytics, null);
+        });
+      }
+      container.querySelectorAll("[data-oh-gex-tf]").forEach((btn) => {
+        on(btn, "click", () => {
+          const nextTf = btn.getAttribute("data-oh-gex-tf") || "1m";
+          if (nextTf !== state.gexTf) {
+            state.gexTf = nextTf;
+            state.gexBarsTf = "";
+            render();
+            void loadGexBars();
+          }
+        });
+      });
+      container.querySelectorAll("[data-oh-gex-pal]").forEach((btn) => {
+        on(btn, "click", () => {
+          state.gexPalette = btn.getAttribute("data-oh-gex-pal") === "obsidian" ? "obsidian" : "deepgamma";
+          render();
+        });
+      });
+      on(container.querySelector("#oh-gex-autorec"), "click", () => {
+        state.gexAutoRecord = !state.gexAutoRecord;
+        syncGexAutoTimer();
+        render();
+      });
+      on(container.querySelector("#oh-gex-clear"), "click", async () => {
+        state.gexRecordedSnapshots = [];
+        if (typeof ctx.setData === "function") {
+          try {
+            await ctx.setData(gexStorageKey(state.symbol), []);
+          } catch {
+            /* ignore */
+          }
+        }
+        render();
+      });
+    }
 
     container.querySelectorAll("[data-oh-tape-min]").forEach((btn) => {
       on(btn, "click", () => {
@@ -2873,14 +4368,54 @@ export function mount(container, ctx = {}) {
       const cashEm = em
         ? {
             expiration: em.expiration,
+            expBucket: em.exp_bucket || "term",
             dte: em.dte,
             atmIv: em.atm_iv,
             moveUsd: em.move_usd,
             movePct: em.move_pct,
             upper1Sigma: em.upper_1sigma,
             lower1Sigma: em.lower_1sigma,
+            upper2Sigma: em.upper_2sigma,
+            lower2Sigma: em.lower_2sigma,
           }
         : null;
+
+      const pinSurface =
+        state.gexLastSurface && state.gexLastSurface.symbol === sym
+          ? state.gexLastSurface
+          : computeIntradayGexSurface(state.chain, state.gexBars, state.gexRecordedSnapshots, {
+              symbol: sym,
+              horizon: state.horizon,
+              tf: state.gexTf,
+            });
+      const rawCols = Array.isArray(pinSurface?.columns) ? pinSurface.columns : [];
+      const colStride = Math.max(1, Math.ceil(rawCols.length / 40));
+      const cashHeatmapCols = [];
+      for (let ci = 0; ci < rawCols.length; ci += colStride) {
+        const col = rawCols[ci];
+        cashHeatmapCols.push({
+          time: col.time,
+          levels: (col.levels || []).slice(0, 28).map((lv) => ({ price: lv.price, value: Math.round(lv.value) })),
+        });
+      }
+      if (rawCols.length && cashHeatmapCols[cashHeatmapCols.length - 1]?.time !== rawCols[rawCols.length - 1].time) {
+        const lastCol = rawCols[rawCols.length - 1];
+        cashHeatmapCols.push({
+          time: lastCol.time,
+          levels: (lastCol.levels || []).slice(0, 28).map((lv) => ({ price: lv.price, value: Math.round(lv.value) })),
+        });
+      }
+      const rawMm = Array.isArray(pinSurface?.mmPressureSeries) ? pinSurface.mmPressureSeries : [];
+      const mmStride = Math.max(1, Math.ceil(rawMm.length / 64));
+      const cashMmSeries = [];
+      for (let mi = 0; mi < rawMm.length; mi += mmStride) {
+        const pt = rawMm[mi];
+        cashMmSeries.push({ time: pt.time, value: Math.round(pt.value), signal: Math.round(pt.signal ?? pt.value) });
+      }
+      if (rawMm.length && cashMmSeries[cashMmSeries.length - 1]?.time !== rawMm[rawMm.length - 1].time) {
+        const lastMm = rawMm[rawMm.length - 1];
+        cashMmSeries.push({ time: lastMm.time, value: Math.round(lastMm.value), signal: Math.round(lastMm.signal ?? lastMm.value) });
+      }
 
       const cashPayload = {
         symbol: sym,
@@ -2891,10 +4426,18 @@ export function mount(container, ctx = {}) {
         maxPain: analytics.maxPain,
         topVolumeStrike: analytics.topVolumeStrike,
         netGex: analytics.totalNetGex,
+        netDex: analytics.totalDex,
+        netVanna: analytics.totalVanna,
+        netCharm: analytics.totalCharm,
         pcRatio: analytics.pcRatio,
         atmIv: em?.atm_iv ?? null,
         skew25dRr: oa?.skew_25d_rr ?? null,
         strikeOi: Array.isArray(analytics.strikeOi) ? analytics.strikeOi.slice(0, 100) : [],
+        strikeGex: Array.isArray(analytics.strikeGex) ? analytics.strikeGex.slice(0, 100) : [],
+        gexHeatmapColumns: cashHeatmapCols,
+        mmPressureSeries: cashMmSeries,
+        gexPalette: state.gexPalette,
+        ...(analytics.toCloseMove ? { toCloseMove: analytics.toCloseMove } : {}),
         ...(cashEm ? { expectedMove: cashEm } : {}),
         providerLabel: state.chain?.provider_label || "",
         updatedAt: nowIso,
@@ -2912,12 +4455,15 @@ export function mount(container, ctx = {}) {
           const mappedEm = em
             ? {
                 expiration: em.expiration,
+                expBucket: em.exp_bucket || "term",
                 dte: em.dte,
                 atmIv: em.atm_iv,
                 moveUsd: Number((em.move_usd * bm.scale_factor).toFixed(2)),
                 movePct: em.move_pct,
                 upper1Sigma: mapLevelCashToFutures(em.upper_1sigma, bm),
                 lower1Sigma: mapLevelCashToFutures(em.lower_1sigma, bm),
+                upper2Sigma: mapLevelCashToFutures(em.upper_2sigma, bm),
+                lower2Sigma: mapLevelCashToFutures(em.lower_2sigma, bm),
               }
             : null;
           const mappedBase = {
@@ -2928,6 +4474,9 @@ export function mount(container, ctx = {}) {
             maxPain: mapLevelCashToFutures(analytics.maxPain, bm),
             topVolumeStrike: mapLevelCashToFutures(analytics.topVolumeStrike, bm),
             netGex: analytics.totalNetGex,
+            netDex: analytics.totalDex,
+            netVanna: analytics.totalVanna,
+            netCharm: analytics.totalCharm,
             pcRatio: analytics.pcRatio,
             basisSourceSymbol: sym,
             basisSpread: Number(Number(bm.basis_spread || 0).toFixed(2)),
@@ -2941,16 +4490,52 @@ export function mount(container, ctx = {}) {
                   putOi: r.putOi,
                 }))
               : [],
+            strikeGex: Array.isArray(analytics.strikeGex)
+              ? analytics.strikeGex.slice(0, 100).map((r) => ({
+                  ...r,
+                  strike: mapLevelCashToFutures(r.strike, bm),
+                }))
+              : [],
+            mmPressureSeries: cashMmSeries,
+            gexPalette: state.gexPalette,
+            ...(analytics.toCloseMove
+              ? {
+                  toCloseMove: {
+                    ...analytics.toCloseMove,
+                    moveUsd: Number((analytics.toCloseMove.moveUsd * bm.scale_factor).toFixed(2)),
+                    fullDayUsd: Number((analytics.toCloseMove.fullDayUsd * bm.scale_factor).toFixed(2)),
+                    upper: mapLevelCashToFutures(analytics.toCloseMove.upper, bm),
+                    lower: mapLevelCashToFutures(analytics.toCloseMove.lower, bm),
+                  },
+                }
+              : {}),
             ...(mappedEm ? { expectedMove: mappedEm } : {}),
             providerLabel: state.chain?.provider_label || "",
             updatedAt: nowIso,
           };
+          const primaryFutTarget = bm.futures_symbol || bm.targets[0];
+          const mappedHeatmapCols = cashHeatmapCols.map((col) => ({
+            time: col.time,
+            levels: col.levels.map((lv) => ({
+              price: mapLevelCashToFutures(lv.price, bm),
+              value: lv.value,
+            })),
+          }));
           for (const tSym of bm.targets) {
-            nextMap[tSym] = { symbol: tSym, ...mappedBase };
+            const isPrimaryFut = tSym === primaryFutTarget || tSym === state.futuresTarget;
+            nextMap[tSym] = {
+              symbol: tSym,
+              ...mappedBase,
+              gexHeatmapColumns: isPrimaryFut ? mappedHeatmapCols : mappedHeatmapCols.slice(-1),
+            };
           }
           if (state.basisMappingEnabled) {
-            targetOpenSym = state.futuresTarget || bm.futures_symbol || bm.targets[0];
-            primaryPayload = { symbol: targetOpenSym, ...mappedBase };
+            targetOpenSym = state.futuresTarget || primaryFutTarget;
+            primaryPayload = {
+              symbol: targetOpenSym,
+              ...mappedBase,
+              gexHeatmapColumns: mappedHeatmapCols,
+            };
           }
         }
 
@@ -2965,7 +4550,11 @@ export function mount(container, ctx = {}) {
         );
       }
       if (typeof ctx.openChart === "function") {
-        await ctx.openChart({ symbol: targetOpenSym, enableIndicator: "options-heatmap-gex" });
+        await ctx.openChart({
+          symbol: targetOpenSym,
+          ...(state.viewMode === "intraday_gex" ? { timeframe: state.gexTf || "1m" } : {}),
+          enableIndicator: "options-heatmap-gex",
+        });
       }
     });
 
@@ -3054,7 +4643,7 @@ export function mount(container, ctx = {}) {
         const sideLabel = c.side === "call" ? "Call" : "Put";
         inspectorEl.innerHTML = `
           <span style="color:var(--text-primary,#F4F4F5);font-weight:600;">${esc(state.chain.symbol)} ${esc(fmtExpShort(c.expiration))} · ${esc(fmtStrike(c.strike))} ${sideLabel}</span>
-          <span>Vol ${esc(fmtNum(c.volume))} · OI ${esc(fmtNum(c.open_interest))} · Vol/OI ${esc(c.volOi ? c.volOi.toFixed(2) + "x" : "—")} · IV ${esc(c.iv ? (c.iv * 100).toFixed(1) + "%" : "—")} · Δ ${esc(c.delta.toFixed(2))} · Γ ${esc(c.gamma.toFixed(5))} · GEX ${esc(fmtUsdCompact(c.gex))}</span>
+          <span>Vol ${esc(fmtNum(c.volume))} · OI ${esc(fmtNum(c.open_interest))} · IV ${esc(c.iv ? (c.iv * 100).toFixed(1) + "%" : "—")} · Δ ${esc(c.delta.toFixed(2))} · Γ ${esc(c.gamma.toFixed(5))} · GEX ${esc(fmtUsdCompact(c.gex))} · DEX ${esc(fmtUsdCompact(c.dex))} · Vanna ${esc(fmtUsdCompact(c.vannaUsd))} · Charm ${esc(fmtUsdCompact(c.charmUsd))}</span>
         `;
       };
       on(td, "mouseenter", updateHover);
@@ -3065,12 +4654,127 @@ export function mount(container, ctx = {}) {
     });
   }
 
-  async function loadChain() {
+  async function loadRecordedGexSnapshots() {
+    if (destroyed || typeof ctx.getData !== "function") return;
+    const key = gexStorageKey(state.symbol);
+    if (state.gexLoadedSnapKey === key) return;
+    state.gexLoadedSnapKey = key;
+    try {
+      const saved = await ctx.getData(key, []);
+      if (!destroyed && gexStorageKey(state.symbol) === key && Array.isArray(saved)) {
+        state.gexRecordedSnapshots = saved.slice(-390);
+        if (state.viewMode === "intraday_gex") render();
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function appendRecordedGexSnapshot(chainObj) {
+    if (destroyed || !chainObj || chainObj.is_sample || !Array.isArray(chainObj.contracts) || !chainObj.contracts.length) {
+      return;
+    }
+    const sym = normSymbol(chainObj.symbol || state.symbol);
+    const snapAnalytics = computeChainAnalytics(chainObj, {
+      metric: "gex",
+      horizon: state.horizon,
+      side: "both",
+      window: "20",
+      scale: "sqrt",
+      selectedExp: state.selectedExp,
+      futuresSpot: state.futuresSpot,
+      manualBasisOffset: state.manualBasisOffset,
+    });
+    const nowTs = Date.now();
+    const prev = state.gexRecordedSnapshots[state.gexRecordedSnapshots.length - 1];
+    if (prev && nowTs - Number(prev.ts || 0) < 12000) return;
+    const prevNet = prev ? Number(prev.netGex || 0) : snapAnalytics.totalNetGex;
+    const prevMm = prev ? Number(prev.mmPressure || prevNet) : snapAnalytics.totalNetGex;
+    const deltaGex = snapAnalytics.totalNetGex - prevNet;
+    const snapEntry = {
+      ts: nowTs,
+      spot: snapAnalytics.spot,
+      netGex: Number(snapAnalytics.totalNetGex.toFixed(2)),
+      mmPressure: Number((prev ? prevMm + deltaGex : snapAnalytics.totalNetGex).toFixed(2)),
+      strikes: (snapAnalytics.strikeGex || []).slice(0, 64).map((r) => ({
+        strike: r.strike,
+        netGex: r.netGex,
+      })),
+    };
+    const nextList = [...state.gexRecordedSnapshots, snapEntry].slice(-390);
+    state.gexRecordedSnapshots = nextList;
+    if (typeof ctx.setData === "function") {
+      try {
+        await ctx.setData(gexStorageKey(sym), nextList);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  async function loadGexBars() {
+    if (destroyed || typeof ctx.getBars !== "function") return;
+    const sym = normSymbol(state.symbol);
+    const tf = state.gexTf || "1m";
+    if (state.gexBarsSymbol === sym && state.gexBarsTf === tf && state.gexBars.length >= 8) return;
+    state.gexBarsLoading = true;
+    const candidates =
+      sym === "SPX" || sym === "SPXW"
+        ? ["SPX-USD", "SPX", "ES1!", "SPY"]
+        : sym === "NDX"
+          ? ["NDX-USD", "NDX", "NQ1!", "QQQ"]
+          : [sym];
+    try {
+      for (const cand of candidates) {
+        const res = await ctx.getBars({ symbol: cand, timeframe: tf, limit: 120 });
+        if (destroyed || normSymbol(state.symbol) !== sym || state.gexTf !== tf) return;
+        if (Array.isArray(res) && res.length >= 8) {
+          state.gexBars = res;
+          state.gexBarsSymbol = sym;
+          state.gexBarsTf = tf;
+          break;
+        }
+      }
+    } catch {
+      /* fallback uses spot-anchored session curve */
+    } finally {
+      if (!destroyed) {
+        state.gexBarsLoading = false;
+        if (state.viewMode === "intraday_gex") render();
+      }
+    }
+  }
+
+  function syncGexAutoTimer() {
+    if (gexPollTimer) {
+      clearInterval(gexPollTimer);
+      gexPollTimer = null;
+    }
+    if (
+      destroyed ||
+      state.viewMode !== "intraday_gex" ||
+      !state.gexAutoRecord ||
+      typeof ctx.getOptionsChain !== "function"
+    ) {
+      return;
+    }
+    gexPollTimer = setInterval(() => {
+      if (destroyed || state.viewMode !== "intraday_gex" || !state.gexAutoRecord) return;
+      if (state.chain?.is_sample || state.chain?.feed_mode === "offline_sample") return;
+      void loadChain({ forceRefresh: true, silent: true });
+    }, 30000);
+  }
+
+  async function loadChain(opts = {}) {
     if (destroyed) return;
     const seq = ++loadSeq;
-    state.loading = true;
-    state.error = "";
-    render();
+    const forceRefresh = Boolean(opts && opts.forceRefresh);
+    const silent = Boolean(opts && opts.silent);
+    if (!silent) {
+      state.loading = true;
+      state.error = "";
+      render();
+    }
 
     const basisCfg = resolveBasisConfig(state.symbol);
 
@@ -3082,45 +4786,50 @@ export function mount(container, ctx = {}) {
     }
 
     try {
-      let spotHint = null;
-      if (typeof ctx.getBars === "function") {
-        try {
-          const bars = await ctx.getBars({ symbol: state.symbol, limit: 5 });
-          if (Array.isArray(bars) && bars.length) {
-            const closePx = Number(bars[bars.length - 1]?.close || 0);
-            if (Number.isFinite(closePx) && closePx > 0) spotHint = closePx;
-          }
-        } catch {
-          /* optional spot hint */
-        }
-        if (basisCfg.supported && (state.basisMappingEnabled || basisCfg.isFuturesInput)) {
-          try {
-            const fSym = state.futuresTarget || basisCfg.futuresSymbol;
-            let fBars = await ctx.getBars({ symbol: fSym, limit: 5 });
-            if ((!Array.isArray(fBars) || !fBars.length) && fSym !== basisCfg.futuresSymbol) {
-              fBars = await ctx.getBars({ symbol: basisCfg.futuresSymbol, limit: 5 });
-            }
-            if (Array.isArray(fBars) && fBars.length) {
-              const fClose = Number(fBars[fBars.length - 1]?.close || 0);
-              if (Number.isFinite(fClose) && fClose > 0) state.futuresSpot = fClose;
-            }
-          } catch {
-            /* offline fallback uses nominal scale + manual offset */
-          }
-        }
-      }
-      const res = await ctx.getOptionsChain({
+      // Launch live options fetch immediately — never block behind sequential bar-history calls.
+      const chainPromise = ctx.getOptionsChain({
         symbol: state.symbol,
         provider: state.provider,
         maxExpirations: 10,
         strikeCount: 44,
-        ...(spotHint ? { spotHint } : {}),
+        ...(forceRefresh ? { refresh: true } : {}),
       });
+
+      // Fetch futures basis spot in parallel when basis mapping is active (non-blocking if slower than options).
+      if (
+        typeof ctx.getBars === "function" &&
+        basisCfg.supported &&
+        (state.basisMappingEnabled || basisCfg.isFuturesInput)
+      ) {
+        const fSym = state.futuresTarget || basisCfg.futuresSymbol;
+        (async () => {
+          try {
+            let fBars = await ctx.getBars({ symbol: fSym, limit: 5 });
+            if ((!Array.isArray(fBars) || !fBars.length) && fSym !== basisCfg.futuresSymbol) {
+              fBars = await ctx.getBars({ symbol: basisCfg.futuresSymbol, limit: 5 });
+            }
+            if (!destroyed && seq === loadSeq && Array.isArray(fBars) && fBars.length) {
+              const fClose = Number(fBars[fBars.length - 1]?.close || 0);
+              if (Number.isFinite(fClose) && fClose > 0 && fClose !== state.futuresSpot) {
+                state.futuresSpot = fClose;
+                if (!state.loading) render();
+              }
+            }
+          } catch {
+            /* offline fallback uses nominal scale + manual offset */
+          }
+        })();
+      }
+
+      const res = await chainPromise;
       if (destroyed || seq !== loadSeq) return;
       if (res && res.ok !== false && Array.isArray(res.contracts) && res.contracts.length) {
         state.chain = res;
         state.symbol = normSymbol(res.symbol || state.symbol);
         state.error = "";
+        if (!res.is_sample) {
+          void appendRecordedGexSnapshot(res);
+        }
       } else {
         state.chain = buildFallbackOfflineChain(state.symbol);
         state.error = res?.error ? String(res.error) : "";
@@ -3185,13 +4894,18 @@ export function mount(container, ctx = {}) {
   }
 
   // Render immediately for zero blank frames and headless SDK verification
-  render();
   if (typeof ctx.getOptionsChain === "function") {
     loadChain();
+  } else {
+    render();
   }
 
   return () => {
     destroyed = true;
+    if (gexPollTimer) {
+      clearInterval(gexPollTimer);
+      gexPollTimer = null;
+    }
     if (typeof offSymbol === "function") {
       try {
         offSymbol();

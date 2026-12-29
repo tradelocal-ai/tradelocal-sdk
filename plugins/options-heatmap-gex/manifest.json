@@ -18,5 +18,5 @@
   "network": false,
   "allowed_hosts": [],
   "ai_execution": false,
-  "description": "Strike-by-expiration Options Volume, Open Interest, Vol/OI, and Net Gamma Exposure (GEX) heatmap with Call/Put Walls, Zero-Gamma Flip, Max Pain, and 1-click live chart overlays."
+  "description": "Options Heatmap & Live Intraday GEX Studio with Time×Strike GEX Heatmap, MM Pressure sub-pane, H-GEX hedging curve, signed GEX (MM) ladder, 0DTE/1DTE toggles, Expected Move & To-Close decay, Call/Put Walls, Zero-Gamma Flip, Max Pain, and 1-click live chart overlays."
 }
