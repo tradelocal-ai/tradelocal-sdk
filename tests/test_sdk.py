@@ -1526,7 +1526,7 @@ def test_eleven_canonical_sockets_starters_ai_execution_false_and_tradelocal_par
         ),
         *(
             (PLUGINS_DIR / slug, tradelocal_root / "plugins_store" / "packages" / slug)
-            for slug in ("local-gateway-reference", "example-tet-data-provider", "options-heatmap-gex", "market-terminal")
+            for slug in ("local-gateway-reference", "example-tet-data-provider", "options-heatmap-gex", "market-terminal", "hl-terminal", "stage-cycle-scanner")
         ),
     ]
     for sdk_dir, core_dir in shared_pairs:

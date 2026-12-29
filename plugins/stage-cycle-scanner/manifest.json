@@ -1,0 +1,23 @@
+{
+  "id": "stage-cycle-scanner",
+  "name": "Four-Stage Stock Scanner",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "kind": "plugin",
+  "tier": "code",
+  "runtime": "js",
+  "runs_on": "web_desktop",
+  "slots": ["panel", "indicator"],
+  "dock": "sidebar",
+  "icon": "grid",
+  "layout": "fullbleed",
+  "entrypoint_ui": "panel.js",
+  "entrypoint_indicator": "indicator.js",
+  "permissions": ["read:chart_bars", "read:market_terminal", "read:equity_stage_scanner"],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Whole-market Four-Stage cycle scanner surfacing Stage 1 accumulation bases, sector pump/dump cohesion, 22 thematic narratives, relative strength leaders, and interactive Daily/Weekly chart overlays."
+}
