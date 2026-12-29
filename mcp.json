@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "tradelocal-remote": {
+      "url": "https://tradelocal.ai/api/mcp"
+    },
+    "tradelocal-public": {
+      "url": "https://tradelocal.ai/api/mcp/public"
+    },
+    "tradelocal-sdk": {
+      "command": "python3",
+      "args": ["-m", "tradelocal_sdk", "mcp"]
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.tradelocal-ai/tradelocal",
+  "title": "TradeLocal.ai",
+  "description": "Local-first trading charts, options GEX, live chart control, R-Only trade journal audits, and 1-click plugin staging (read-only, ai_execution: false).",
+  "websiteUrl": "https://tradelocal.ai",
+  "repository": {
+    "url": "https://github.com/tradelocal-ai/tradelocal-sdk",
+    "source": "github"
+  },
+  "version": "1.1.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://tradelocal.ai/api/mcp"
+    },
+    {
+      "type": "streamable-http",
+      "url": "https://tradelocal.ai/api/mcp/public"
+    }
+  ]
+}
