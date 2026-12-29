@@ -1,0 +1,22 @@
+{
+  "id": "hl-terminal",
+  "name": "HL Terminal",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "kind": "plugin",
+  "tier": "code",
+  "runtime": "js",
+  "runs_on": "web_desktop",
+  "slots": ["panel"],
+  "dock": "sidebar",
+  "icon": "terminal",
+  "layout": "fullbleed",
+  "entrypoint_ui": "panel.js",
+  "permissions": ["read:chart_bars", "read:market_terminal"],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Multi-panel Bloomberg-style Hyperliquid terminal with 46 commands, 7 layouts, live crypto perps & HIP-3 equities/indexes/commodities/FX/pre-IPO, order book, funding, seasonality, beta, volatility, treemap heatmap, world macro, and account explorer."
+}
