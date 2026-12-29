@@ -2,8 +2,11 @@ name: Publish to Official MCP Registry
 
 on:
   push:
-    tags:
-      - "v*"
+    branches:
+      - main
+    paths:
+      - "server.json"
+      - ".github/workflows/publish-mcp.yml"
   workflow_dispatch:
 
 jobs:
