@@ -1,0 +1,18 @@
+{
+  "format": "hyperliquid_trades",
+  "broker_key": "hyperliquid",
+  "display_name": "Hyperliquid",
+  "default_explicit_type": "crypto",
+  "default_tz": "UTC",
+  "supports_paste": true,
+  "supports_fee_schedule": false,
+  "columns": {
+    "symbol": ["coin", "Coin", "Symbol", "Market"],
+    "side": ["dir", "Direction", "Side"],
+    "qty": ["sz", "Size", "Quantity", "Qty"],
+    "price": ["px", "Price"],
+    "timestamp": ["time", "Time", "Timestamp", "Date"],
+    "fee": ["fee", "Fee"],
+    "exec_id": ["tid", "hash", "oid", "Trade ID", "Order ID", "ID"]
+  }
+}

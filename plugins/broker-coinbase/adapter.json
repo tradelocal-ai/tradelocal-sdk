@@ -1,0 +1,20 @@
+{
+  "format": "standard",
+  "broker_key": "coinbase",
+  "display_name": "Coinbase Advanced",
+  "default_explicit_type": "crypto",
+  "default_tz": "UTC",
+  "supports_paste": true,
+  "supports_fee_schedule": false,
+  "status_allowlist": [],
+  "columns": {
+    "symbol": ["product", "Product", "Market", "Symbol"],
+    "side": ["side", "Side"],
+    "qty": ["size", "Size", "Quantity", "Qty"],
+    "price": ["price", "Price"],
+    "timestamp": ["created at", "Created At", "Timestamp", "Time"],
+    "fee": ["fee", "Fee", "Commission"],
+    "exec_id": ["trade id", "Trade ID", "Order ID", "ID"],
+    "status": ["status", "Status"]
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "id": "momentum-sma-20-200",
+  "name": "Momentum + SMA 20/200",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "tier": "code",
+  "runtime": "js",
+  "runs_on": "web_desktop",
+  "slots": ["indicator"],
+  "entrypoint_indicator": "indicator.js",
+  "permissions": ["read:chart_bars"],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Plots SMA 20 and SMA 200 with 10-bar rate-of-change momentum, trend context, and confirmed direction-flip markers."
+}

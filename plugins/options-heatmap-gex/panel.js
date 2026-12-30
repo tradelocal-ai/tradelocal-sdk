@@ -4358,11 +4358,30 @@ export function mount(container, ctx = {}) {
       }
     });
 
-    on(container.querySelector("#oh-btn-pin"), "click", async () => {
+    const persistPinnedLevelsToChart = async ({ openChart = true, showToastMsg = true, onlyIfAlreadyPinned = false } = {}) => {
+      if (!state.chain || !Array.isArray(state.chain.contracts) || !state.chain.contracts.length) return false;
+      const curAnalytics = computeChainAnalytics(state.chain, {
+        metric: state.metric,
+        horizon: state.horizon,
+        side: state.side,
+        window: state.window,
+        scale: state.scale,
+        selectedExp: state.selectedExp,
+        futuresSpot: state.futuresSpot,
+        manualBasisOffset: state.manualBasisOffset,
+      });
       const sym = normSymbol(state.chain?.symbol || state.symbol);
-      const oa = analytics.optionsAnalytics;
+      const oa = curAnalytics.optionsAnalytics;
       const em = oa?.expected_move;
       const bm = oa?.basis_mapping;
+
+      if (onlyIfAlreadyPinned && typeof ctx.getSetting === "function") {
+        const existingMap = ctx.getSetting("pinned_levels_by_symbol", {}) || {};
+        const targetsToCheck = [sym, ...(bm && bm.supported && Array.isArray(bm.targets) ? bm.targets : [])];
+        const alreadyPinned = targetsToCheck.some((t) => existingMap && typeof existingMap === "object" && Boolean(existingMap[t]));
+        if (!alreadyPinned) return false;
+      }
+
       const nowIso = new Date().toISOString();
 
       const cashEm = em
@@ -4381,7 +4400,7 @@ export function mount(container, ctx = {}) {
         : null;
 
       const pinSurface =
-        state.gexLastSurface && state.gexLastSurface.symbol === sym
+        !onlyIfAlreadyPinned && state.gexLastSurface && state.gexLastSurface.symbol === sym
           ? state.gexLastSurface
           : computeIntradayGexSurface(state.chain, state.gexBars, state.gexRecordedSnapshots, {
               symbol: sym,
@@ -4419,25 +4438,29 @@ export function mount(container, ctx = {}) {
 
       const cashPayload = {
         symbol: sym,
-        spot: analytics.spot,
-        callWall: analytics.callWall,
-        putWall: analytics.putWall,
-        zeroGamma: analytics.zeroGamma,
-        maxPain: analytics.maxPain,
-        topVolumeStrike: analytics.topVolumeStrike,
-        netGex: analytics.totalNetGex,
-        netDex: analytics.totalDex,
-        netVanna: analytics.totalVanna,
-        netCharm: analytics.totalCharm,
-        pcRatio: analytics.pcRatio,
+        spot: curAnalytics.spot,
+        callWall: curAnalytics.callWall,
+        putWall: curAnalytics.putWall,
+        zeroGamma: curAnalytics.zeroGamma,
+        maxPain: curAnalytics.maxPain,
+        topVolumeStrike: curAnalytics.topVolumeStrike,
+        netGex: curAnalytics.totalNetGex,
+        netDex: curAnalytics.totalDex,
+        netVanna: curAnalytics.totalVanna,
+        netCharm: curAnalytics.totalCharm,
+        pcRatio: curAnalytics.pcRatio,
         atmIv: em?.atm_iv ?? null,
         skew25dRr: oa?.skew_25d_rr ?? null,
-        strikeOi: Array.isArray(analytics.strikeOi) ? analytics.strikeOi.slice(0, 100) : [],
-        strikeGex: Array.isArray(analytics.strikeGex) ? analytics.strikeGex.slice(0, 100) : [],
+        strikeOi: Array.isArray(curAnalytics.strikeOi) ? curAnalytics.strikeOi.slice(0, 100) : [],
+        strikeGex: Array.isArray(curAnalytics.strikeGex) ? curAnalytics.strikeGex.slice(0, 100) : [],
         gexHeatmapColumns: cashHeatmapCols,
         mmPressureSeries: cashMmSeries,
         gexPalette: state.gexPalette,
-        ...(analytics.toCloseMove ? { toCloseMove: analytics.toCloseMove } : {}),
+        horizon: state.horizon,
+        provider: state.provider,
+        manualBasisOffset: Number(state.manualBasisOffset || 0),
+        isLive: !state.chain?.is_sample,
+        ...(curAnalytics.toCloseMove ? { toCloseMove: curAnalytics.toCloseMove } : {}),
         ...(cashEm ? { expectedMove: cashEm } : {}),
         providerLabel: state.chain?.provider_label || "",
         updatedAt: nowIso,
@@ -4451,7 +4474,7 @@ export function mount(container, ctx = {}) {
         const nextMap = { ...(typeof prevMap === "object" ? prevMap : {}), [sym]: cashPayload };
 
         if (bm && bm.supported && Array.isArray(bm.targets) && bm.targets.length) {
-          const mappedSpot = mapLevelCashToFutures(analytics.spot, bm);
+          const mappedSpot = mapLevelCashToFutures(curAnalytics.spot, bm);
           const mappedEm = em
             ? {
                 expiration: em.expiration,
@@ -4468,44 +4491,48 @@ export function mount(container, ctx = {}) {
             : null;
           const mappedBase = {
             spot: mappedSpot,
-            callWall: mapLevelCashToFutures(analytics.callWall, bm),
-            putWall: mapLevelCashToFutures(analytics.putWall, bm),
-            zeroGamma: mapLevelCashToFutures(analytics.zeroGamma, bm),
-            maxPain: mapLevelCashToFutures(analytics.maxPain, bm),
-            topVolumeStrike: mapLevelCashToFutures(analytics.topVolumeStrike, bm),
-            netGex: analytics.totalNetGex,
-            netDex: analytics.totalDex,
-            netVanna: analytics.totalVanna,
-            netCharm: analytics.totalCharm,
-            pcRatio: analytics.pcRatio,
+            callWall: mapLevelCashToFutures(curAnalytics.callWall, bm),
+            putWall: mapLevelCashToFutures(curAnalytics.putWall, bm),
+            zeroGamma: mapLevelCashToFutures(curAnalytics.zeroGamma, bm),
+            maxPain: mapLevelCashToFutures(curAnalytics.maxPain, bm),
+            topVolumeStrike: mapLevelCashToFutures(curAnalytics.topVolumeStrike, bm),
+            netGex: curAnalytics.totalNetGex,
+            netDex: curAnalytics.totalDex,
+            netVanna: curAnalytics.totalVanna,
+            netCharm: curAnalytics.totalCharm,
+            pcRatio: curAnalytics.pcRatio,
             basisSourceSymbol: sym,
             basisSpread: Number(Number(bm.basis_spread || 0).toFixed(2)),
             basisScale: bm.scale_factor,
+            manualBasisOffset: Number(state.manualBasisOffset || 0),
             atmIv: em?.atm_iv ?? null,
             skew25dRr: oa?.skew_25d_rr ?? null,
-            strikeOi: Array.isArray(analytics.strikeOi)
-              ? analytics.strikeOi.slice(0, 100).map((r) => ({
+            strikeOi: Array.isArray(curAnalytics.strikeOi)
+              ? curAnalytics.strikeOi.slice(0, 100).map((r) => ({
                   strike: mapLevelCashToFutures(r.strike, bm),
                   callOi: r.callOi,
                   putOi: r.putOi,
                 }))
               : [],
-            strikeGex: Array.isArray(analytics.strikeGex)
-              ? analytics.strikeGex.slice(0, 100).map((r) => ({
+            strikeGex: Array.isArray(curAnalytics.strikeGex)
+              ? curAnalytics.strikeGex.slice(0, 100).map((r) => ({
                   ...r,
                   strike: mapLevelCashToFutures(r.strike, bm),
                 }))
               : [],
             mmPressureSeries: cashMmSeries,
             gexPalette: state.gexPalette,
-            ...(analytics.toCloseMove
+            horizon: state.horizon,
+            provider: state.provider,
+            isLive: !state.chain?.is_sample,
+            ...(curAnalytics.toCloseMove
               ? {
                   toCloseMove: {
-                    ...analytics.toCloseMove,
-                    moveUsd: Number((analytics.toCloseMove.moveUsd * bm.scale_factor).toFixed(2)),
-                    fullDayUsd: Number((analytics.toCloseMove.fullDayUsd * bm.scale_factor).toFixed(2)),
-                    upper: mapLevelCashToFutures(analytics.toCloseMove.upper, bm),
-                    lower: mapLevelCashToFutures(analytics.toCloseMove.lower, bm),
+                    ...curAnalytics.toCloseMove,
+                    moveUsd: Number((curAnalytics.toCloseMove.moveUsd * bm.scale_factor).toFixed(2)),
+                    fullDayUsd: Number((curAnalytics.toCloseMove.fullDayUsd * bm.scale_factor).toFixed(2)),
+                    upper: mapLevelCashToFutures(curAnalytics.toCloseMove.upper, bm),
+                    lower: mapLevelCashToFutures(curAnalytics.toCloseMove.lower, bm),
                   },
                 }
               : {}),
@@ -4542,20 +4569,26 @@ export function mount(container, ctx = {}) {
         ctx.setSetting("pinned_levels_by_symbol", nextMap);
         ctx.setSetting("pinned_levels", primaryPayload);
       }
-      if (typeof ctx.showToast === "function") {
+      if (showToastMsg && typeof ctx.showToast === "function") {
         ctx.showToast(
           bm && bm.supported
             ? `Pinned ${sym} & mapped ${bm.futures_symbol} GEX + EM ±1σ to chart`
             : `Pinned ${sym} Call/Put Walls, GEX & EM ±1σ to chart`
         );
       }
-      if (typeof ctx.openChart === "function") {
+      if (openChart && typeof ctx.openChart === "function") {
         await ctx.openChart({
           symbol: targetOpenSym,
           ...(state.viewMode === "intraday_gex" ? { timeframe: state.gexTf || "1m" } : {}),
           enableIndicator: "options-heatmap-gex",
         });
       }
+      return true;
+    };
+    state._persistPinnedLevels = persistPinnedLevelsToChart;
+
+    on(container.querySelector("#oh-btn-pin"), "click", async () => {
+      await persistPinnedLevelsToChart({ openChart: true, showToastMsg: true, onlyIfAlreadyPinned: false });
     });
 
     const fileInput = container.querySelector("#oh-import-file");
@@ -4828,7 +4861,11 @@ export function mount(container, ctx = {}) {
         state.symbol = normSymbol(res.symbol || state.symbol);
         state.error = "";
         if (!res.is_sample) {
-          void appendRecordedGexSnapshot(res);
+          void appendRecordedGexSnapshot(res).finally(() => {
+            if (!destroyed && typeof state._persistPinnedLevels === "function") {
+              void state._persistPinnedLevels({ openChart: false, showToastMsg: false, onlyIfAlreadyPinned: true });
+            }
+          });
         }
       } else {
         state.chain = buildFallbackOfflineChain(state.symbol);

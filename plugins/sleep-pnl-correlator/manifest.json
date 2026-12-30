@@ -1,0 +1,21 @@
+{
+  "id": "sleep-pnl-correlator",
+  "name": "Sleep & Tilt vs. Real P&L",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "kind": "plugin",
+  "tier": "code",
+  "runtime": "js",
+  "runs_on": "web_desktop",
+  "slots": ["panel"],
+  "dock": "right",
+  "icon": "moon",
+  "entrypoint_ui": "panel.js",
+  "permissions": ["read:ledger_readonly"],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Log morning sleep and mental state locally and correlate them directly against your real trade log P&L and win rate."
+}

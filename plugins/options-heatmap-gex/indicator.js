@@ -10,6 +10,7 @@ export const meta = {
   name: "Options Levels & GEX",
   placement: "overlay",
   params: {
+    enableLiveRefresh: 1,
     showWalls: 1,
     showZeroGamma: 1,
     showMaxPain: 1,
@@ -814,6 +815,12 @@ export function compute(bars, params = {}, ctx = {}) {
     meta: {
       symbol: levels.symbol || chartSym || null,
       basisSymbol: levels.basisSourceSymbol ? chartSym : null,
+      basisSourceSymbol: levels.basisSourceSymbol || null,
+      basisSpread: Number.isFinite(Number(levels.basisSpread)) ? Number(levels.basisSpread) : null,
+      providerLabel: typeof levels.providerLabel === "string" ? levels.providerLabel : "",
+      horizon: typeof levels.horizon === "string" ? levels.horizon : "",
+      updatedAt: typeof levels.updatedAt === "string" ? levels.updatedAt : "",
+      isLive: Boolean(levels.isLive),
       netGex: Number.isFinite(Number(levels.netGex)) ? Number(levels.netGex) : null,
       netDex: Number.isFinite(Number(levels.netDex)) ? Number(levels.netDex) : null,
       netVanna: Number.isFinite(Number(levels.netVanna)) ? Number(levels.netVanna) : null,

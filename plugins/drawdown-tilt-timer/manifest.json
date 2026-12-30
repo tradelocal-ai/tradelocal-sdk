@@ -1,0 +1,21 @@
+{
+  "id": "drawdown-tilt-timer",
+  "name": "Drawdown Cooldown & Focus Timer",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "kind": "plugin",
+  "tier": "code",
+  "runtime": "js",
+  "runs_on": "web_desktop",
+  "slots": ["panel"],
+  "dock": "right",
+  "icon": "timer",
+  "entrypoint_ui": "panel.js",
+  "permissions": ["read:ledger_readonly"],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Monitors today's trade count and loss streak from your local trade log and runs a calm cooldown or deep-focus timer beside live charts."
+}

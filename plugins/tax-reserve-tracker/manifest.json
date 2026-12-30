@@ -1,0 +1,21 @@
+{
+  "id": "tax-reserve-tracker",
+  "name": "Tax Reserve & Cashflow Tracker",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "kind": "plugin",
+  "tier": "code",
+  "runtime": "js",
+  "runs_on": "web_desktop",
+  "slots": ["panel"],
+  "dock": "sidebar",
+  "icon": "wallet",
+  "entrypoint_ui": "panel.js",
+  "permissions": ["read:ledger_readonly"],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "Reads realized trading P&L directly from your local vault to track estimated quarterly tax reserves, withdrawals, and liquid net worth."
+}

@@ -1,0 +1,21 @@
+{
+  "format": "binance_spot_or_futures",
+  "broker_key": "binance",
+  "display_name": "Binance (Spot + Futures)",
+  "default_explicit_type": "crypto",
+  "default_tz": "UTC",
+  "supports_paste": true,
+  "supports_fee_schedule": false,
+  "status_allowlist": ["filled", "partially filled", "executed", "complete"],
+  "columns": {
+    "symbol": ["Pair", "Symbol", "Market"],
+    "side": ["Side", "Type"],
+    "qty": ["Executed", "Quantity", "Qty", "Amount"],
+    "price": ["Price", "Average Price", "Order Price"],
+    "timestamp": ["Date(UTC)", "Date (UTC)", "Time", "Timestamp", "Date"],
+    "fee": ["Fee", "Commission"],
+    "fee_coin": ["Fee Coin", "Fee Asset", "FeeCurrency"],
+    "exec_id": ["Trade ID", "TradeId", "Order No.", "OrderNo", "Order ID", "ID"],
+    "status": ["Status"]
+  }
+}
