@@ -1,0 +1,22 @@
+{
+  "id": "btc-orderflow-desk",
+  "name": "BTC Orderflow Desk",
+  "version": "1.0.0",
+  "min_app_version": "1.0.0",
+  "author": "TradeLocal.ai",
+  "license": "MIT",
+  "kind": "plugin",
+  "tier": "code",
+  "runtime": "js",
+  "runs_on": "web_desktop",
+  "slots": ["panel"],
+  "dock": "sidebar",
+  "icon": "chart",
+  "layout": "fullbleed",
+  "entrypoint_ui": "panel.js",
+  "permissions": ["read:chart_bars", "read:market_terminal", "read:options_chain"],
+  "network": false,
+  "allowed_hosts": [],
+  "ai_execution": false,
+  "description": "One-click 6-panel BTC Orderflow Desk uniting Order Flow Read (30s-15m aggression, 60m net delta, 50s orderbook added/pulled/resting), live Headlines, Likely Range volatility cone with empirical hold rates, Upper 5m Orderflow Chart (Liquidity Heatmap, Footprint, Top Standing Levels, 0-1% Depth Overlay & Delta, 3D Large Order Bubbles), Lower 1H Positioning Chart (Futures vs Spot Normalized CVD, HL DEMA 24, live Deribit/OKX GEX Profile, Aggregated Coin+Stable Open Interest, Coinbase Premium %), and live multi-venue Flow Ladder with replay scrubbing."
+}
