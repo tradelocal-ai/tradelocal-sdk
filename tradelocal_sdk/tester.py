@@ -25,6 +25,8 @@ import subprocess
 from typing import Any
 
 from tradelocal_sdk.validator import (
+    ALERT_WEBHOOK_PLACEHOLDER_RE,
+    ALERT_WEBHOOK_TEMPLATE_VARS,
     FORBIDDEN_DECLARATIVE_SUFFIXES,
     SKIP_DIRS,
     TEMPLATE_PLACEHOLDER_RE,
@@ -38,6 +40,7 @@ from tradelocal_sdk.validator import (
     validate_plugin,
     validate_scanner_spec,
     validate_strategy_spec,
+    validate_webhook_payload_template,
 )
 
 _DOLLAR_SUFFIXES: tuple[str, ...] = ("_usd", "_dollars", "_pnl", "_balance", "_equity", "_fees")
@@ -872,6 +875,23 @@ def _test_declarative_specs(plugin_dir: Path, manifest: dict[str, Any], bars: li
                         if p.is_file() and p.suffix.lower() in FORBIDDEN_DECLARATIVE_SUFFIXES:
                             raise ValueError(f"Pack contains forbidden executable file: {p.name}")
                     detail = f"pure_json=True restricted_mode_safe=True appTheme={raw.get('theme', {}).get('appTheme')}"
+                elif spec_key == "alert_spec":
+                    if raw.get("ai_execution", False) is not False:
+                        raise ValueError("Alert policy violation: ai_execution must be false.")
+                    has_webhook = "webhook" in (raw.get("channels") or []) or isinstance(raw.get("webhookConfig"), dict)
+                    if has_webhook:
+                        wc = raw.get("webhookConfig") or {}
+                        if "payloadTemplate" in wc and wc["payloadTemplate"] is not None:
+                            errs = validate_webhook_payload_template(wc["payloadTemplate"])
+                            if errs:
+                                raise ValueError("; ".join(msg for _, msg in errs[:3]))
+                            rendered = ALERT_WEBHOOK_PLACEHOLDER_RE.sub("0", str(wc["payloadTemplate"]))
+                            parsed_tpl = json.loads(rendered)
+                            if parsed_tpl.get("ai_execution", False) is not False:
+                                raise ValueError("Webhook payload template cannot enable ai_execution.")
+                        detail = f"schemaVersion={raw.get('schemaVersion')} webhook=True ai_execution=False"
+                    else:
+                        detail = f"schemaVersion={raw.get('schemaVersion')} ai_execution=False"
                 else:
                     detail = f"schemaVersion={raw.get('schemaVersion')}"
                 checks.append({"check": check_name, "passed": True, "detail": detail})
@@ -881,28 +901,194 @@ def _test_declarative_specs(plugin_dir: Path, manifest: dict[str, Any], bars: li
     return checks
 
 
+def _parse_bar_utc_hour(bar: dict[str, Any]) -> int:
+    ts_utc = bar.get("ts_utc")
+    if isinstance(ts_utc, str) and len(ts_utc) >= 13:
+        try:
+            return int(datetime.fromisoformat(ts_utc.replace("Z", "+00:00")).astimezone(timezone.utc).hour)
+        except ValueError:
+            pass
+    raw_t = bar.get("time")
+    if isinstance(raw_t, (int, float)) and not isinstance(raw_t, bool):
+        sec = float(raw_t) / 1000.0 if float(raw_t) > 1e11 else float(raw_t)
+        try:
+            return datetime.fromtimestamp(sec, tz=timezone.utc).hour
+        except (ValueError, OSError, OverflowError):
+            pass
+    return 0
+
+
+def _session_bucket_label(hour: int) -> str:
+    if 0 <= hour < 7:
+        return "Asia (00-07 UTC)"
+    if 7 <= hour < 13:
+        return "London (07-13 UTC)"
+    if 13 <= hour < 20:
+        return "New York (13-20 UTC)"
+    return "After-Hours (20-24 UTC)"
+
+
+def _classify_bar_regimes(bars: list[dict[str, Any]]) -> list[tuple[str, str, str]]:
+    """Strictly causal per-bar regime classification (uses only bars <= i)."""
+    n = len(bars)
+    if n == 0:
+        return []
+    closes = [float(b["close"]) for b in bars]
+    highs = [float(b["high"]) for b in bars]
+    lows = [float(b["low"]) for b in bars]
+    atr_vals: list[float] = []
+    atr_pcts: list[float] = []
+    prev_atr = 0.0
+    for i in range(n):
+        tr = abs(highs[i] - lows[i]) if i == 0 else max(
+            abs(highs[i] - lows[i]),
+            abs(highs[i] - closes[i - 1]),
+            abs(lows[i] - closes[i - 1]),
+        )
+        if i == 0:
+            prev_atr = tr
+        elif i < 14:
+            prev_atr = (prev_atr * i + tr) / (i + 1)
+        else:
+            prev_atr = (prev_atr * 13.0 + tr) / 14.0
+        atr_vals.append(prev_atr)
+        atr_pcts.append((prev_atr / closes[i]) if closes[i] > 0 else 0.0)
+
+    out: list[tuple[str, str, str]] = []
+    for i in range(n):
+        k = min(20, i)
+        if k >= 5:
+            net_move = abs(closes[i] - closes[i - k])
+            path_len = sum(abs(closes[j] - closes[j - 1]) for j in range(i - k + 1, i + 1))
+            er = (net_move / path_len) if path_len > 1e-12 else 0.0
+            trend_key = "trending" if er >= 0.30 else "ranging"
+        else:
+            trend_key = "ranging"
+
+        win = sorted(atr_pcts[max(0, i - 59) : i + 1])
+        if len(win) >= 6:
+            p33 = win[len(win) // 3]
+            p67 = win[(2 * len(win)) // 3]
+            if atr_pcts[i] < p33:
+                vol_key = "low_vol"
+            elif atr_pcts[i] > p67:
+                vol_key = "high_vol"
+            else:
+                vol_key = "normal_vol"
+        else:
+            vol_key = "normal_vol"
+
+        sess_key = _session_bucket_label(_parse_bar_utc_hour(bars[i]))
+        out.append((trend_key, vol_key, sess_key))
+    return out
+
+
+def _summarize_regime_bucket(label: str, items: list[dict[str, Any]]) -> dict[str, Any]:
+    cnt = len(items)
+    wins = sum(1 for t in items if float(t.get("net_pnl", 0.0)) > 0.0)
+    net_pnl = sum(float(t.get("net_pnl", 0.0)) for t in items)
+    net_ret = sum(float(t.get("net_ret", 0.0)) for t in items)
+    avg_r = (sum(float(t.get("r_multiple", 0.0)) for t in items) / cnt) if cnt else 0.0
+    g_win = sum(float(t.get("net_pnl", 0.0)) for t in items if float(t.get("net_pnl", 0.0)) > 0.0)
+    g_loss = abs(sum(float(t.get("net_pnl", 0.0)) for t in items if float(t.get("net_pnl", 0.0)) < 0.0))
+    pf = round(g_win / g_loss, 3) if g_loss > 1e-12 else (99.0 if g_win > 0 else 0.0)
+    return {
+        "label": label,
+        "trades": cnt,
+        "wins": wins,
+        "win_rate_pct": round((wins / cnt) * 100.0, 2) if cnt else 0.0,
+        "net_pnl": round(net_pnl, 2),
+        "net_return_pct": round(net_ret * 100.0, 2),
+        "avg_r": round(avg_r, 3),
+        "profit_factor": pf,
+    }
+
+
+def _build_regime_breakdown(
+    trade_records: list[dict[str, Any]],
+    bar_regimes: list[tuple[str, str, str]],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    trend_buckets: dict[str, list[dict[str, Any]]] = {"trending": [], "ranging": []}
+    vol_buckets: dict[str, list[dict[str, Any]]] = {"low_vol": [], "normal_vol": [], "high_vol": []}
+    sess_buckets: dict[str, list[dict[str, Any]]] = {
+        "Asia (00-07 UTC)": [],
+        "London (07-13 UTC)": [],
+        "New York (13-20 UTC)": [],
+        "After-Hours (20-24 UTC)": [],
+    }
+    for tr in trade_records:
+        bidx = int(tr.get("entry_bar_idx", 0))
+        if 0 <= bidx < len(bar_regimes):
+            tk, vk, sk = bar_regimes[bidx]
+            trend_buckets[tk].append(tr)
+            vol_buckets[vk].append(tr)
+            sess_buckets[sk].append(tr)
+    return {
+        "trend": {
+            "trending": _summarize_regime_bucket("Trending", trend_buckets["trending"]),
+            "ranging": _summarize_regime_bucket("Ranging", trend_buckets["ranging"]),
+        },
+        "volatility": {
+            "low_vol": _summarize_regime_bucket("Low Volatility", vol_buckets["low_vol"]),
+            "normal_vol": _summarize_regime_bucket("Normal Volatility", vol_buckets["normal_vol"]),
+            "high_vol": _summarize_regime_bucket("High Volatility", vol_buckets["high_vol"]),
+        },
+        "session": {k: _summarize_regime_bucket(k, v) for k, v in sess_buckets.items()},
+    }
+
+
 def _simulate_sdk_signals(
     bars: list[dict[str, Any]],
     signals: list[Any],
     *,
     fee_bps: float = 2.0,
     slippage_bps: float = 1.5,
+    spread_bps: float = 0.0,
+    commission_per_unit: float = 0.0,
+    commission_flat: float = 0.0,
     extra_delay_bars: int = 0,
+    take_profit_legs: list[dict[str, Any]] | None = None,
+    initial_capital: float = 25000.0,
 ) -> dict[str, Any]:
     """Pure-stdlib causal bar-by-bar simulator for SDK Kill-Test (mirrors Core physics)."""
     n = len(bars)
+    empty_leg_hits = {
+        "leg_1": 0,
+        "leg_2": 0,
+        "leg_3": 0,
+        "leg_4": 0,
+        "final_target": 0,
+        "stop": 0,
+        "breakeven": 0,
+        "trailing_stop": 0,
+        "signal": 0,
+    }
+    empty_regimes = _build_regime_breakdown([], _classify_bar_regimes(bars))
     if n < 3:
-        return {"net_return_pct": 0.0, "profit_factor": 0.0, "sharpe": 0.0, "max_drawdown_pct": 0.0, "total_trades": 0, "equity_curve": []}
-    cost_rate = max(0.0, (float(fee_bps) + float(slippage_bps)) / 10000.0)
+        return {
+            "net_return_pct": 0.0,
+            "profit_factor": 0.0,
+            "sharpe": 0.0,
+            "sortino": 0.0,
+            "calmar": 0.0,
+            "max_drawdown_pct": 0.0,
+            "total_trades": 0,
+            "leg_hits": empty_leg_hits,
+            "regime_breakdown": empty_regimes,
+            "total_fees": 0.0,
+            "total_slippage_usd": 0.0,
+            "total_friction_usd": 0.0,
+            "ai_execution": False,
+            "equity_curve": [],
+        }
+
+    cap = max(1.0, float(initial_capital))
+    fee_rate = max(0.0, float(fee_bps)) / 10000.0
+    slip_rate = max(0.0, float(slippage_bps) + float(spread_bps) / 2.0) / 10000.0
+    comm_unit = max(0.0, float(commission_per_unit))
+    comm_flat = max(0.0, float(commission_flat))
+    cost_rate = fee_rate + slip_rate
     delay = max(0, min(5, int(extra_delay_bars)))
-    eq = 1.0
-    peak = 1.0
-    max_dd = 0.0
-    pos = 0
-    entry_eq = 1.0
-    trade_rets: list[float] = []
-    bar_rets: list[float] = []
-    eq_curve: list[float] = [1.0]
 
     def _sig_dir(raw: Any) -> int | None:
         if raw is None:
@@ -920,58 +1106,299 @@ def _simulate_sdk_signals(
                 return -1
         return None
 
-    for i in range(1, n):
-        prev_eq = eq
-        prev_c = float(bars[i - 1]["close"])
-        cur_o = float(bars[i]["open"]) or prev_c
-        cur_c = float(bars[i]["close"])
-        if pos != 0 and prev_c > 0:
-            eq = max(0.0, eq * (1.0 + pos * ((cur_o - prev_c) / prev_c)))
-        sig_idx = i - 1 - delay
-        if 0 <= sig_idx < len(signals):
-            target = _sig_dir(signals[sig_idx])
-            if target is not None and target != pos:
-                if pos != 0:
-                    eq = max(0.0, eq * (1.0 - cost_rate))
-                    if entry_eq > 0:
-                        trade_rets.append((eq / entry_eq) - 1.0)
-                    pos = 0
-                if target != 0:
-                    entry_eq = eq
-                    eq = max(0.0, eq * (1.0 - cost_rate))
-                    pos = target
-        if pos != 0 and cur_o > 0:
-            eq = max(0.0, eq * (1.0 + pos * ((cur_c - cur_o) / cur_o)))
-        if prev_eq > 0:
-            bar_rets.append((eq / prev_eq) - 1.0)
-        eq_curve.append(eq)
-        if eq > peak:
-            peak = eq
-        if peak > 0:
-            max_dd = max(max_dd, ((peak - eq) / peak) * 100.0)
+    leg_hits = dict(empty_leg_hits)
+    trade_records: list[dict[str, Any]] = []
+    bar_rets: list[float] = []
+    eq_curve: list[float] = [1.0]
+    total_fees_usd = 0.0
+    total_slippage_usd = 0.0
+    peak = 1.0
+    max_dd = 0.0
 
-    if pos != 0:
-        eq = max(0.0, eq * (1.0 - cost_rate))
-        if entry_eq > 0:
-            trade_rets.append((eq / entry_eq) - 1.0)
-        eq_curve[-1] = eq
+    norm_legs: list[dict[str, float]] = []
+    if take_profit_legs:
+        for idx, raw_leg in enumerate(take_profit_legs[:4], start=1):
+            rm = float(raw_leg.get("rMultiple") or raw_leg.get("r") or 0.0)
+            cp = float(raw_leg.get("closePct") or raw_leg.get("pct") or 0.0)
+            if rm > 0 and 1.0 <= cp <= 100.0:
+                norm_legs.append({"index": float(idx), "r": rm, "frac": cp / 100.0})
+        norm_legs.sort(key=lambda item: item["r"])
 
+    if norm_legs:
+        realized_eq = 1.0
+        pos = 0
+        pos_capital = 1.0
+        fill_px = 0.0
+        stop_px = 0.0
+        final_target_px: float | None = None
+        risk_dist = 0.0
+        remaining_frac = 0.0
+        entry_bar_idx = 0
+        entry_fee_total = 0.0
+        active_legs: list[dict[str, Any]] = []
+
+        def _close_slice(slice_frac: float, exit_base_px: float, reason: str, leg_idx: int, r_override: float | None = None) -> None:
+            nonlocal realized_eq, remaining_frac, total_fees_usd, total_slippage_usd, pos
+            if slice_frac <= 1e-12 or pos == 0 or fill_px <= 0 or exit_base_px <= 0:
+                return
+            exit_fill_px = exit_base_px * (1.0 - pos * slip_rate)
+            slip_usd = (pos_capital * slice_frac * abs(exit_fill_px - exit_base_px) / exit_base_px) * cap
+            exit_fee_frac = (
+                (pos_capital * slice_frac) * fee_rate
+                + (comm_flat / cap)
+                + ((pos_capital * slice_frac) * comm_unit / exit_base_px)
+            )
+            gross_slice_ret = pos * ((exit_fill_px - fill_px) / fill_px)
+            entry_fee_share = entry_fee_total * slice_frac
+            pnl_frac = (pos_capital * slice_frac * gross_slice_ret) - exit_fee_frac
+            realized_eq = max(0.0, realized_eq + pnl_frac)
+            total_fees_usd += exit_fee_frac * cap
+            total_slippage_usd += slip_usd
+            net_slice_ret = ((pos_capital * slice_frac * gross_slice_ret) - exit_fee_frac - entry_fee_share) / max(1e-12, pos_capital * slice_frac)
+            net_slice_pnl = (net_slice_ret * pos_capital * slice_frac) * cap
+            r_mult = r_override if r_override is not None else (
+                (net_slice_ret / (risk_dist / fill_px)) if risk_dist > 1e-12 else 0.0
+            )
+            trade_records.append(
+                {
+                    "entry_bar_idx": entry_bar_idx,
+                    "net_ret": net_slice_ret,
+                    "net_pnl": net_slice_pnl,
+                    "r_multiple": r_mult,
+                    "exit_reason": reason,
+                    "is_partial": leg_idx > 0,
+                    "leg_index": leg_idx,
+                }
+            )
+            remaining_frac = max(0.0, remaining_frac - slice_frac)
+            if remaining_frac <= 1e-9:
+                pos = 0
+                remaining_frac = 0.0
+
+        for i in range(1, n):
+            prev_mtm = eq_curve[-1]
+            prev_c = float(bars[i - 1]["close"])
+            cur_o = float(bars[i]["open"]) or prev_c
+            cur_h = float(bars[i]["high"])
+            cur_l = float(bars[i]["low"])
+            cur_c = float(bars[i]["close"])
+
+            sig_idx = i - 1 - delay
+            if 0 <= sig_idx < len(signals):
+                raw_sig = signals[sig_idx]
+                target = _sig_dir(raw_sig)
+                if target is not None and target != pos:
+                    if pos != 0 and remaining_frac > 1e-9:
+                        leg_hits["signal"] += 1
+                        _close_slice(remaining_frac, cur_o, "signal", 0)
+                    if target != 0:
+                        pos = target
+                        pos_capital = realized_eq
+                        fill_px = cur_o * (1.0 + pos * slip_rate)
+                        entry_slip_usd = pos_capital * slip_rate * cap
+                        entry_fee_total = (
+                            pos_capital * fee_rate
+                            + (comm_flat / cap)
+                            + (pos_capital * comm_unit / cur_o if cur_o > 0 else 0.0)
+                        )
+                        realized_eq = max(0.0, realized_eq - entry_fee_total)
+                        total_fees_usd += entry_fee_total * cap
+                        total_slippage_usd += entry_slip_usd
+                        if isinstance(raw_sig, dict) and raw_sig.get("stop_price") is not None:
+                            stop_px = float(raw_sig["stop_price"])
+                            risk_dist = abs(fill_px - stop_px)
+                        else:
+                            risk_dist = fill_px * 0.015
+                            stop_px = fill_px - pos * risk_dist
+                        if risk_dist <= 1e-9:
+                            risk_dist = fill_px * 0.01
+                            stop_px = fill_px - pos * risk_dist
+                        final_target_px = (
+                            float(raw_sig["target_price"])
+                            if isinstance(raw_sig, dict) and raw_sig.get("target_price") is not None
+                            else None
+                        )
+                        remaining_frac = 1.0
+                        entry_bar_idx = i
+                        active_legs = [
+                            {
+                                "leg_index": int(lg["index"]),
+                                "r_multiple": float(lg["r"]),
+                                "frac": float(lg["frac"]),
+                                "target_price": fill_px + pos * risk_dist * float(lg["r"]),
+                                "hit": False,
+                            }
+                            for lg in norm_legs
+                        ]
+
+            if pos != 0 and remaining_frac > 1e-9:
+                stop_hit = (pos == 1 and cur_l <= stop_px) or (pos == -1 and cur_h >= stop_px)
+                if stop_hit:
+                    leg_hits["stop"] += 1
+                    _close_slice(remaining_frac, stop_px, "stop", 0)
+                else:
+                    for lg in active_legs:
+                        if lg["hit"] or remaining_frac <= 1e-9:
+                            continue
+                        tp_hit = (pos == 1 and cur_h >= lg["target_price"]) or (pos == -1 and cur_l <= lg["target_price"])
+                        if tp_hit:
+                            lg["hit"] = True
+                            lidx = lg["leg_index"]
+                            leg_hits[f"leg_{lidx}"] = leg_hits.get(f"leg_{lidx}", 0) + 1
+                            slice_f = min(remaining_frac, lg["frac"])
+                            _close_slice(slice_f, lg["target_price"], f"tp_leg_{lidx}", lidx)
+                    if pos != 0 and remaining_frac > 1e-9 and final_target_px is not None:
+                        ft_hit = (pos == 1 and cur_h >= final_target_px) or (pos == -1 and cur_l <= final_target_px)
+                        if ft_hit:
+                            leg_hits["final_target"] += 1
+                            _close_slice(remaining_frac, final_target_px, "final_target", 0)
+
+            unrealized = (
+                pos_capital * remaining_frac * pos * ((cur_c - fill_px) / fill_px)
+                if (pos != 0 and remaining_frac > 1e-9 and fill_px > 0)
+                else 0.0
+            )
+            mtm_eq = max(0.0, realized_eq + unrealized)
+            if prev_mtm > 0:
+                bar_rets.append((mtm_eq / prev_mtm) - 1.0)
+            eq_curve.append(mtm_eq)
+            if mtm_eq > peak:
+                peak = mtm_eq
+            if peak > 0:
+                max_dd = max(max_dd, ((peak - mtm_eq) / peak) * 100.0)
+
+        if pos != 0 and remaining_frac > 1e-9:
+            last_c = float(bars[-1]["close"])
+            leg_hits["signal"] += 1
+            _close_slice(remaining_frac, last_c, "eod", 0)
+            eq_curve[-1] = realized_eq
+        eq = realized_eq
+    else:
+        eq = 1.0
+        pos = 0
+        entry_eq = 1.0
+        entry_bar_idx = 0
+        entry_px = 0.0
+
+        for i in range(1, n):
+            prev_eq = eq
+            prev_c = float(bars[i - 1]["close"])
+            cur_o = float(bars[i]["open"]) or prev_c
+            cur_c = float(bars[i]["close"])
+            if pos != 0 and prev_c > 0:
+                eq = max(0.0, eq * (1.0 + pos * ((cur_o - prev_c) / prev_c)))
+            sig_idx = i - 1 - delay
+            if 0 <= sig_idx < len(signals):
+                target = _sig_dir(signals[sig_idx])
+                if target is not None and target != pos:
+                    if pos != 0:
+                        extra_exit_comm = (comm_flat / cap) + (eq * comm_unit / cur_o if cur_o > 0 else 0.0)
+                        total_fees_usd += (eq * fee_rate + extra_exit_comm) * cap
+                        total_slippage_usd += (eq * slip_rate) * cap
+                        eq = max(0.0, eq * (1.0 - cost_rate) - extra_exit_comm)
+                        if entry_eq > 0:
+                            net_r = (eq / entry_eq) - 1.0
+                            trade_records.append(
+                                {
+                                    "entry_bar_idx": entry_bar_idx,
+                                    "net_ret": net_r,
+                                    "net_pnl": (eq - entry_eq) * cap,
+                                    "r_multiple": net_r / 0.015,
+                                    "exit_reason": "signal",
+                                    "is_partial": False,
+                                    "leg_index": 0,
+                                }
+                            )
+                        leg_hits["signal"] += 1
+                        pos = 0
+                    if target != 0:
+                        entry_eq = eq
+                        entry_bar_idx = i
+                        entry_px = cur_o
+                        extra_entry_comm = (comm_flat / cap) + (eq * comm_unit / cur_o if cur_o > 0 else 0.0)
+                        total_fees_usd += (eq * fee_rate + extra_entry_comm) * cap
+                        total_slippage_usd += (eq * slip_rate) * cap
+                        eq = max(0.0, eq * (1.0 - cost_rate) - extra_entry_comm)
+                        pos = target
+            if pos != 0 and cur_o > 0:
+                eq = max(0.0, eq * (1.0 + pos * ((cur_c - cur_o) / cur_o)))
+            if prev_eq > 0:
+                bar_rets.append((eq / prev_eq) - 1.0)
+            eq_curve.append(eq)
+            if eq > peak:
+                peak = eq
+            if peak > 0:
+                max_dd = max(max_dd, ((peak - eq) / peak) * 100.0)
+
+        if pos != 0:
+            last_c = float(bars[-1]["close"])
+            extra_exit_comm = (comm_flat / cap) + (eq * comm_unit / last_c if last_c > 0 else 0.0)
+            total_fees_usd += (eq * fee_rate + extra_exit_comm) * cap
+            total_slippage_usd += (eq * slip_rate) * cap
+            eq = max(0.0, eq * (1.0 - cost_rate) - extra_exit_comm)
+            if entry_eq > 0:
+                net_r = (eq / entry_eq) - 1.0
+                trade_records.append(
+                    {
+                        "entry_bar_idx": entry_bar_idx,
+                        "net_ret": net_r,
+                        "net_pnl": (eq - entry_eq) * cap,
+                        "r_multiple": net_r / 0.015,
+                        "exit_reason": "eod",
+                        "is_partial": False,
+                        "leg_index": 0,
+                    }
+                )
+            leg_hits["signal"] += 1
+            eq_curve[-1] = eq
+
+    trade_rets = [float(t["net_ret"]) for t in trade_records]
     wins = sum(r for r in trade_rets if r > 0)
     losses = abs(sum(r for r in trade_rets if r < 0))
     pf = round(wins / losses, 3) if losses > 1e-12 else (99.0 if wins > 0 else 0.0)
     sharpe = 0.0
+    sortino = 0.0
     if len(bar_rets) >= 2:
         mu = sum(bar_rets) / len(bar_rets)
         var = sum((r - mu) ** 2 for r in bar_rets) / (len(bar_rets) - 1)
         sd = math.sqrt(max(0.0, var))
         if sd > 1e-12:
             sharpe = round((mu / sd) * math.sqrt(252.0), 3)
+        down_sq = sum(r * r for r in bar_rets if r < 0.0)
+        down_dev = math.sqrt(down_sq / len(bar_rets))
+        if down_dev > 1e-12:
+            sortino = round((mu / down_dev) * math.sqrt(252.0), 3)
+        elif mu > 0.0:
+            sortino = 99.0
+
+    net_ret_pct = round((eq - 1.0) * 100.0, 2)
+    t0 = float(bars[0].get("time") or 0.0)
+    t1 = float(bars[-1].get("time") or 0.0)
+    if t1 > t0 > 0:
+        span_ms = (t1 - t0) if t1 > 1e11 else (t1 - t0) * 1000.0
+        span_days = max(1.0 / 24.0, span_ms / 86400000.0)
+    else:
+        span_days = max(1.0 / 24.0, len(bars) / 24.0)
+    cagr_pct = (((eq ** (365.0 / span_days)) - 1.0) * 100.0) if (span_days >= 7.0 and eq > 0.0) else net_ret_pct
+    calmar = round(cagr_pct / max_dd, 3) if max_dd > 1e-6 else (99.0 if cagr_pct > 0 else 0.0)
+
+    bar_regimes = _classify_bar_regimes(bars)
+    regime_breakdown = _build_regime_breakdown(trade_records, bar_regimes)
+
     return {
-        "net_return_pct": round((eq - 1.0) * 100.0, 2),
+        "net_return_pct": net_ret_pct,
         "profit_factor": pf,
         "sharpe": sharpe,
+        "sortino": sortino,
+        "calmar": calmar,
         "max_drawdown_pct": round(max_dd, 2),
-        "total_trades": len(trade_rets),
+        "total_trades": len(trade_records),
+        "leg_hits": leg_hits,
+        "regime_breakdown": regime_breakdown,
+        "total_fees": round(total_fees_usd, 2),
+        "total_slippage_usd": round(total_slippage_usd, 2),
+        "total_friction_usd": round(total_fees_usd + total_slippage_usd, 2),
+        "ai_execution": False,
         "equity_curve": eq_curve,
     }
 
@@ -981,8 +1408,13 @@ def _run_js_strategy_kill_test(
     bars: list[dict[str, Any]],
     ta_module_path: Path,
     node_bin: str,
+    *,
+    strategy_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute the 5-gate Reality Check / Kill-Test gauntlet on a JS strategy plugin."""
+    if isinstance(strategy_spec, dict) and strategy_spec.get("ai_execution", False) is not False:
+        return {"ok": False, "error": "Strategy policy violation: ai_execution must be false.", "ai_execution": False}
+
     collector = (
         "import { pathToFileURL } from 'node:url';\n"
         "const taMod = await import(pathToFileURL(process.argv[3]).href);\n"
@@ -1014,12 +1446,63 @@ def _run_js_strategy_kill_test(
         return {"ok": False, "error": (proc.stderr or proc.stdout).strip()[:300]}
     parsed = json.loads(proc.stdout.strip())
     signals = parsed.get("signals") or []
-    base = _simulate_sdk_signals(bars, signals, fee_bps=2.0, slippage_bps=1.5, extra_delay_bars=0)
-    stress_2x = _simulate_sdk_signals(bars, signals, fee_bps=4.0, slippage_bps=3.0, extra_delay_bars=0)
-    delay_1bar = _simulate_sdk_signals(bars, signals, fee_bps=2.0, slippage_bps=1.5, extra_delay_bars=1)
+
+    take_profit_legs = strategy_spec.get("takeProfitLegs") if isinstance(strategy_spec, dict) else None
+    base_delay = max(0, min(5, int(strategy_spec.get("extraDelayBars") or 0))) if isinstance(strategy_spec, dict) else 0
+    exec_def = strategy_spec.get("executionDefaults") if isinstance(strategy_spec, dict) else None
+    exec_def = exec_def if isinstance(exec_def, dict) else {}
+    initial_capital = float(((strategy_spec or {}).get("riskDefaults") or {}).get("initialCapital", 25000.0))
+    if exec_def:
+        slippage_bps = float(exec_def.get("slippageBps", 1.5))
+        spread_bps = float(exec_def.get("spreadBps", 0.0))
+        commission_per_unit = float(exec_def.get("commissionPerUnit", 0.0))
+        commission_flat = float(exec_def.get("commissionFlat", 0.0))
+        fee_bps = 0.0 if ("commissionPerUnit" in exec_def or "commissionFlat" in exec_def) else 2.0
+    else:
+        fee_bps = 2.0
+        slippage_bps = 1.5
+        spread_bps = 0.0
+        commission_per_unit = 0.0
+        commission_flat = 0.0
+
+    sim_kwargs: dict[str, Any] = {
+        "fee_bps": fee_bps,
+        "slippage_bps": slippage_bps,
+        "spread_bps": spread_bps,
+        "commission_per_unit": commission_per_unit,
+        "commission_flat": commission_flat,
+        "extra_delay_bars": base_delay,
+        "take_profit_legs": take_profit_legs,
+        "initial_capital": initial_capital,
+    }
+    base = _simulate_sdk_signals(bars, signals, **sim_kwargs)
+    stress_2x = _simulate_sdk_signals(
+        bars,
+        signals,
+        fee_bps=fee_bps * 2.0,
+        slippage_bps=slippage_bps * 2.0,
+        spread_bps=spread_bps * 2.0,
+        commission_per_unit=commission_per_unit * 2.0,
+        commission_flat=commission_flat * 2.0,
+        extra_delay_bars=base_delay,
+        take_profit_legs=take_profit_legs,
+        initial_capital=initial_capital,
+    )
+    delay_1bar = _simulate_sdk_signals(
+        bars,
+        signals,
+        fee_bps=fee_bps,
+        slippage_bps=slippage_bps,
+        spread_bps=spread_bps,
+        commission_per_unit=commission_per_unit,
+        commission_flat=commission_flat,
+        extra_delay_bars=min(5, base_delay + 1),
+        take_profit_legs=take_profit_legs,
+        initial_capital=initial_capital,
+    )
     split_idx = max(20, int(len(bars) * 0.70))
-    is_bt = _simulate_sdk_signals(bars[:split_idx], signals[:split_idx], fee_bps=2.0, slippage_bps=1.5)
-    oos_bt = _simulate_sdk_signals(bars[split_idx:], signals[split_idx:], fee_bps=2.0, slippage_bps=1.5)
+    is_bt = _simulate_sdk_signals(bars[:split_idx], signals[:split_idx], **sim_kwargs)
+    oos_bt = _simulate_sdk_signals(bars[split_idx:], signals[split_idx:], **sim_kwargs)
     bh_start = float(bars[0]["open"]) or float(bars[0]["close"])
     bh_ret = round(((float(bars[-1]["close"]) - bh_start) / bh_start) * 100.0, 2) if bh_start > 0 else 0.0
     alpha_pct = round(base["net_return_pct"] - bh_ret, 2)
@@ -1057,16 +1540,19 @@ def _run_js_strategy_kill_test(
     warns = sum(1 for g in gates if g["status"] == "WARN")
     verdict = "KILLED" if (base["total_trades"] == 0 or fails >= 2) else ("SURVIVES" if (fails == 0 and warns <= 1) else "FRAGILE")
     score = 0 if base["total_trades"] == 0 else sum(20 if g["status"] == "PASS" else (10 if g["status"] == "WARN" else 0) for g in gates)
+    omit_keys = {"equity_curve", "regime_breakdown"}
     return {
         "ok": True,
         "verdict": verdict,
         "score_100": score,
         "gates": gates,
-        "baseline": {k: v for k, v in base.items() if k != "equity_curve"},
-        "stress_2x": {k: v for k, v in stress_2x.items() if k != "equity_curve"},
-        "delay_1bar": {k: v for k, v in delay_1bar.items() if k != "equity_curve"},
+        "baseline": {k: v for k, v in base.items() if k not in omit_keys},
+        "stress_2x": {k: v for k, v in stress_2x.items() if k not in omit_keys},
+        "delay_1bar": {k: v for k, v in delay_1bar.items() if k not in omit_keys},
         "oos_split": {"is_return_pct": is_bt["net_return_pct"], "oos_return_pct": oos_bt["net_return_pct"], "oos_trades": oos_bt["total_trades"]},
         "benchmark": {"buy_hold_return_pct": bh_ret, "alpha_pct": alpha_pct, "beta": beta},
+        "leg_hits": base["leg_hits"],
+        "regime_breakdown": base["regime_breakdown"],
         "ai_execution": False,
     }
 
@@ -1094,7 +1580,19 @@ def test_plugin(plugin_dir: Path, *, include_kill_test: bool = False) -> dict[st
         node_bin = shutil.which("node")
         if "strategy" in canonical_slots and entry_ui and node_bin:
             ta_path = (Path(__file__).resolve().parent / "ta.mjs").resolve()
-            rc = _run_js_strategy_kill_test((root / str(entry_ui)).resolve(), make_fixture_bars(180), ta_path, node_bin)
+            strategy_spec = None
+            if manifest.get("strategy_spec"):
+                try:
+                    strategy_spec = json.loads((root / str(manifest["strategy_spec"])).read_text(encoding="utf-8"))
+                except Exception:
+                    strategy_spec = None
+            rc = _run_js_strategy_kill_test(
+                (root / str(entry_ui)).resolve(),
+                make_fixture_bars(180),
+                ta_path,
+                node_bin,
+                strategy_spec=strategy_spec,
+            )
             reality_check = rc
             checks.append(
                 {

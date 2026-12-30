@@ -117,12 +117,41 @@
           "discord",
           "telegram",
           "slack",
-          "ntfy"
+          "ntfy",
+          "webhook"
         ]
       },
       "default": [
         "desktop"
       ]
+    },
+    "webhookConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional opt-in JSON webhook payload template and HMAC signature header settings.",
+      "properties": {
+        "payloadTemplate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "hmacHeaderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9-]+$",
+          "default": "X-TradeLocal-Signature-256"
+        },
+        "includeAiExecutionFalse": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "ai_execution": {
+      "const": false,
+      "default": false,
+      "description": "Permanently locked false; alert rules never execute live broker orders autonomously."
     }
   }
 }

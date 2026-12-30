@@ -57,6 +57,25 @@
           "minItems": 1
         }
       }
+    },
+    "takeProfitLeg": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rMultiple",
+        "closePct"
+      ],
+      "properties": {
+        "rMultiple": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "closePct": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
     }
   },
   "properties": {
@@ -157,6 +176,56 @@
           "default": 1
         }
       }
+    },
+    "takeProfitLegs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "description": "Optional multi-leg partial take-profit targets (cumulative closePct <= 100).",
+      "items": {
+        "$ref": "#/$defs/takeProfitLeg"
+      }
+    },
+    "extraDelayBars": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5,
+      "default": 0,
+      "description": "Optional additional causal fill latency in closed bars beyond the standard 1-bar next-open delay."
+    },
+    "executionDefaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional realistic slippage, spread, and commission defaults.",
+      "properties": {
+        "slippageBps": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 500,
+          "default": 1
+        },
+        "spreadBps": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 500,
+          "default": 0
+        },
+        "commissionPerUnit": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0
+        },
+        "commissionFlat": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "ai_execution": {
+      "const": false,
+      "default": false,
+      "description": "Permanently locked false; strategies never execute live broker orders autonomously."
     }
   }
 }

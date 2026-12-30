@@ -11,6 +11,7 @@ import argparse
 import ast
 from dataclasses import asdict, dataclass
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -147,8 +148,38 @@ ALERT_RULE_TYPES: frozenset[str] = frozenset(
     {"price_cross", "indicator_cross", "rsi_threshold", "atr_breakout", "volume_spike", "custom_formula"}
 )
 ALERT_TIMEFRAMES: frozenset[str] = frozenset({"1m", "5m", "15m", "1H", "4H", "1D"})
-ALERT_CHANNELS: frozenset[str] = frozenset({"desktop", "discord", "telegram", "slack", "ntfy"})
+ALERT_CHANNELS: frozenset[str] = frozenset({"desktop", "discord", "telegram", "slack", "ntfy", "webhook"})
 ALERT_DIRECTIONS: frozenset[str] = frozenset({"above", "below", "cross_over", "cross_under"})
+ALERT_WEBHOOK_TEMPLATE_VARS: frozenset[str] = frozenset(
+    {
+        "event_type",
+        "ticker",
+        "symbol",
+        "timeframe",
+        "interval",
+        "price",
+        "qty",
+        "rule_name",
+        "message",
+        "timenow",
+        "time",
+        "ts",
+        "ts_utc",
+        "idempotency_key",
+        "mode",
+        "strategy.id",
+        "strategy.name",
+        "strategy.position_size",
+        "strategy.order.action",
+        "strategy.order.contracts",
+        "strategy.order.price",
+        "strategy.order.stop_loss",
+        "strategy.order.take_profit",
+        "strategy.order.comment",
+    }
+)
+ALERT_WEBHOOK_HMAC_HEADER_RE = re.compile(r"^[A-Za-z0-9-]+$")
+ALERT_WEBHOOK_PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}|\{([A-Za-z][A-Za-z0-9_.-]*)\}")
 
 STRATEGY_SIZING_MODES: frozenset[str] = frozenset({"risk_r", "percent_equity", "fixed_qty"})
 STRATEGY_PARAM_TYPES: frozenset[str] = frozenset({"integer", "number", "boolean", "string"})
@@ -953,6 +984,33 @@ def _walk_unsafe_markup(obj: Any, category: str, rule: str, rel_path: str, prefi
     return findings
 
 
+def validate_webhook_payload_template(template: Any) -> list[tuple[str, str]]:
+    """Validate an opt-in alert/strategy JSON webhook payload template without eval."""
+    errors: list[tuple[str, str]] = []
+    if not isinstance(template, str) or not template.strip() or len(template) > 2000:
+        return [("invalid_webhook_payload_template", "webhookConfig.payloadTemplate must be a 1..2000 char JSON string.")]
+    if _PANEL_UNSAFE_HTML_RE.search(template):
+        errors.append(("unsafe_alert_markup", "webhookConfig.payloadTemplate contains disallowed script/URI markup."))
+    for rule_name, regex in AUTOMATED_EXECUTION_PATTERNS:
+        if regex.search(template):
+            errors.append((rule_name, "webhookConfig.payloadTemplate contains disallowed automated execution pattern."))
+    for m in ALERT_WEBHOOK_PLACEHOLDER_RE.finditer(template):
+        tok = m.group(1) or m.group(2) or ""
+        if tok not in ALERT_WEBHOOK_TEMPLATE_VARS:
+            errors.append(("unknown_webhook_placeholder", f"Unsupported webhook template placeholder {{{{{tok}}}}}."))
+    rendered = ALERT_WEBHOOK_PLACEHOLDER_RE.sub("0", template)
+    try:
+        parsed = json.loads(rendered)
+    except json.JSONDecodeError as exc:
+        errors.append(("invalid_webhook_json_template", f"webhookConfig.payloadTemplate must render to valid JSON: {exc}"))
+        return errors
+    if not isinstance(parsed, dict):
+        errors.append(("invalid_webhook_json_template", "webhookConfig.payloadTemplate must render to a JSON object."))
+    elif "ai_execution" in parsed and parsed["ai_execution"] is not False:
+        errors.append(("ai_execution_must_be_false", "webhookConfig.payloadTemplate cannot set ai_execution to anything other than false."))
+    return errors
+
+
 def validate_alert_spec(spec: Any, *, rel_path: str = "alert.json") -> list[ValidationFinding]:
     """Validate an alert.json specification against schemas/alert.schema.json."""
     findings: list[ValidationFinding] = []
@@ -969,10 +1027,14 @@ def validate_alert_spec(spec: Any, *, rel_path: str = "alert.json") -> list[Vali
         "maxTriggersPerHour",
         "messageTemplate",
         "channels",
+        "webhookConfig",
+        "ai_execution",
     }
     extra = sorted(set(spec.keys()) - allowed_keys)
     if extra:
         findings.append(ValidationFinding("alert_spec", "unknown_alert_fields", rel_path, 1, f"Unsupported keys: {extra}"))
+    if spec.get("ai_execution", False) is not False:
+        findings.append(ValidationFinding("alert_safety", "ai_execution_must_be_false", rel_path, 1, "Alert policy violation: 'ai_execution' must be false."))
     if spec.get("schemaVersion") != "1.0":
         findings.append(ValidationFinding("alert_spec", "invalid_schema_version", rel_path, 1, "alert.json requires 'schemaVersion': '1.0'."))
     rtype = str(spec.get("ruleType") or "").strip()
@@ -1002,6 +1064,24 @@ def validate_alert_spec(spec: Any, *, rel_path: str = "alert.json") -> list[Vali
         for ch in channels:
             if str(ch) not in ALERT_CHANNELS:
                 findings.append(ValidationFinding("alert_spec", "unsupported_channel", rel_path, 1, f"Unsupported alert channel {ch!r}."))
+    if "webhookConfig" in spec and spec["webhookConfig"] is not None:
+        wc = spec["webhookConfig"]
+        if not isinstance(wc, dict):
+            findings.append(ValidationFinding("alert_spec", "invalid_webhook_config", rel_path, 1, "webhookConfig must be an object."))
+        else:
+            extra_wc = sorted(set(wc.keys()) - {"payloadTemplate", "hmacHeaderName", "includeAiExecutionFalse"})
+            if extra_wc:
+                findings.append(ValidationFinding("alert_spec", "unknown_webhook_config_fields", rel_path, 1, f"Unsupported webhookConfig keys: {extra_wc}"))
+            if "payloadTemplate" in wc and wc["payloadTemplate"] is not None:
+                for rule, msg in validate_webhook_payload_template(wc["payloadTemplate"]):
+                    cat = "alert_safety" if rule in {"unsafe_alert_markup", "unknown_webhook_placeholder", "ai_execution_must_be_false"} else "alert_spec"
+                    findings.append(ValidationFinding(cat, rule, rel_path, 1, msg))
+            if "hmacHeaderName" in wc and wc["hmacHeaderName"] is not None:
+                hh = wc["hmacHeaderName"]
+                if not isinstance(hh, str) or not hh.strip() or len(hh) > 64 or not ALERT_WEBHOOK_HMAC_HEADER_RE.match(hh):
+                    findings.append(ValidationFinding("alert_spec", "invalid_hmac_header_name", rel_path, 1, "webhookConfig.hmacHeaderName must be 1..64 alphanumeric/hyphen chars."))
+            if "includeAiExecutionFalse" in wc and not isinstance(wc["includeAiExecutionFalse"], bool):
+                findings.append(ValidationFinding("alert_spec", "invalid_include_ai_execution_false", rel_path, 1, "webhookConfig.includeAiExecutionFalse must be a boolean."))
     findings.extend(_walk_unsafe_markup(spec, "alert_safety", "unsafe_alert_markup", rel_path))
     return findings
 
@@ -1011,10 +1091,25 @@ def validate_strategy_spec(spec: Any, *, rel_path: str = "strategy.json") -> lis
     findings: list[ValidationFinding] = []
     if not isinstance(spec, dict):
         return [ValidationFinding("strategy_spec", "invalid_strategy_json", rel_path, 1, "strategy.json must be a JSON object.")]
-    allowed_keys = {"schemaVersion", "name", "description", "timeframe", "warmupBars", "defaultParams", "paramSchema", "riskDefaults"}
+    allowed_keys = {
+        "schemaVersion",
+        "name",
+        "description",
+        "timeframe",
+        "warmupBars",
+        "defaultParams",
+        "paramSchema",
+        "riskDefaults",
+        "takeProfitLegs",
+        "extraDelayBars",
+        "executionDefaults",
+        "ai_execution",
+    }
     extra = sorted(set(spec.keys()) - allowed_keys)
     if extra:
         findings.append(ValidationFinding("strategy_spec", "unknown_strategy_fields", rel_path, 1, f"Unsupported keys: {extra}"))
+    if spec.get("ai_execution", False) is not False:
+        findings.append(ValidationFinding("strategy_safety", "ai_execution_must_be_false", rel_path, 1, "Strategy policy violation: 'ai_execution' must be false."))
     if spec.get("schemaVersion") != "1.0":
         findings.append(ValidationFinding("strategy_spec", "invalid_schema_version", rel_path, 1, "strategy.json requires 'schemaVersion': '1.0'."))
     name = spec.get("name")
@@ -1053,6 +1148,55 @@ def validate_strategy_spec(spec: Any, *, rel_path: str = "strategy.json") -> lis
         mcp = rdef.get("maxConcurrentPositions")
         if isinstance(mcp, bool) or not isinstance(mcp, int) or mcp < 1 or mcp > 20:
             findings.append(ValidationFinding("strategy_spec", "invalid_max_positions", rel_path, 1, "maxConcurrentPositions must be integer 1..20."))
+
+    if "takeProfitLegs" in spec and spec["takeProfitLegs"] is not None:
+        legs = spec["takeProfitLegs"]
+        if not isinstance(legs, list) or not (1 <= len(legs) <= 4):
+            findings.append(ValidationFinding("strategy_spec", "invalid_take_profit_legs", rel_path, 1, "takeProfitLegs must be an array of 1..4 items."))
+        else:
+            total_pct = 0.0
+            for idx, leg in enumerate(legs):
+                if not isinstance(leg, dict):
+                    findings.append(ValidationFinding("strategy_spec", "invalid_take_profit_leg", rel_path, 1, f"takeProfitLegs[{idx}] must be an object."))
+                    continue
+                extra_leg = sorted(set(leg.keys()) - {"rMultiple", "closePct"})
+                if extra_leg:
+                    findings.append(ValidationFinding("strategy_spec", "unknown_take_profit_leg_fields", rel_path, 1, f"takeProfitLegs[{idx}] unsupported keys: {extra_leg}"))
+                rm = leg.get("rMultiple")
+                cp = leg.get("closePct")
+                if isinstance(rm, bool) or not isinstance(rm, (int, float)) or not math.isfinite(rm) or rm <= 0:
+                    findings.append(ValidationFinding("strategy_spec", "invalid_take_profit_leg_r", rel_path, 1, f"takeProfitLegs[{idx}].rMultiple must be > 0."))
+                if isinstance(cp, bool) or not isinstance(cp, (int, float)) or not math.isfinite(cp) or cp < 1 or cp > 100:
+                    findings.append(ValidationFinding("strategy_spec", "invalid_take_profit_leg_pct", rel_path, 1, f"takeProfitLegs[{idx}].closePct must be 1..100."))
+                else:
+                    total_pct += float(cp)
+            if total_pct > 100.0 + 1e-9:
+                findings.append(ValidationFinding("strategy_spec", "invalid_take_profit_legs_sum", rel_path, 1, f"takeProfitLegs closePct sum ({total_pct:g}%) must be <= 100%."))
+
+    if "extraDelayBars" in spec and spec["extraDelayBars"] is not None:
+        edb = spec["extraDelayBars"]
+        if isinstance(edb, bool) or not isinstance(edb, int) or edb < 0 or edb > 5:
+            findings.append(ValidationFinding("strategy_spec", "invalid_extra_delay_bars", rel_path, 1, "extraDelayBars must be integer 0..5."))
+
+    if "executionDefaults" in spec and spec["executionDefaults"] is not None:
+        ed = spec["executionDefaults"]
+        if not isinstance(ed, dict):
+            findings.append(ValidationFinding("strategy_spec", "invalid_execution_defaults", rel_path, 1, "executionDefaults must be an object."))
+        else:
+            extra_ed = sorted(set(ed.keys()) - {"slippageBps", "spreadBps", "commissionPerUnit", "commissionFlat"})
+            if extra_ed:
+                findings.append(ValidationFinding("strategy_spec", "unknown_execution_defaults_fields", rel_path, 1, f"Unsupported executionDefaults keys: {extra_ed}"))
+            for bps_key in ("slippageBps", "spreadBps"):
+                if bps_key in ed and ed[bps_key] is not None:
+                    val = ed[bps_key]
+                    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0 or val > 500:
+                        findings.append(ValidationFinding("strategy_spec", "invalid_execution_bps", rel_path, 1, f"executionDefaults.{bps_key} must be 0..500."))
+            for comm_key in ("commissionPerUnit", "commissionFlat"):
+                if comm_key in ed and ed[comm_key] is not None:
+                    val = ed[comm_key]
+                    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0:
+                        findings.append(ValidationFinding("strategy_spec", "invalid_execution_commission", rel_path, 1, f"executionDefaults.{comm_key} must be >= 0."))
+
     findings.extend(_walk_unsafe_markup(spec, "strategy_safety", "unsafe_strategy_markup", rel_path))
     return findings
 
