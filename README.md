@@ -92,5 +92,12 @@ All 3 showcase Local Agents are pure Tier A declarative JSON specs safe under **
 | `agents/` | 3 official Day-1 Free Core Showcase Local Agents (`rule-auditor`, `pre-market-prep`, `thesis-premortem`) |
 | `plugins/` | 21 official starter Deterministic Plugins covering all plugin sockets (`ema-ribbon-study`, `session-levels-lite`, `example-declarative-panel`, `example-tet-data-provider`, `tradelocal-news-calendar`, `tradelocal-edgar-events`, `local-gateway-reference`, 6 broker CSV adapters, `trader-review-prompts`, `example-chart-study`, `watchlist-ema-rsi-alert`, `ema-crossover-atr-strategy`, `momentum-regime-scanner`, `revenge-risk-and-grade-rule`, `multi-target-1r-and-avwap-tool`, `obsidian-london-orb-pack`) |
 | `tests/test_sdk.py` | Automated validation, execution, anti-AI-washing, zero-lookahead, and security boundary tests |
+| `lab_kit/` | Open-source MIT **TradeLocal Lab Kit** (`tradelocal-lab-kit`): `$0/mo` research factory, constitution template, multi-agent prompts, deterministic `audit_engine.py`, `risk_cage.py`, `sentinel.py`, TradeLocal-compatible `db_schema.py`, multi-provider `market_data.py`, `cost_tracker.py`, read-only `mcp_bridge.py`, and one paper-only educational SMA/IBS calibration fixture (`ai_execution: false`). |
+
+---
+
+## TradeLocal Lab Kit (`lab_kit/`)
+
+Build and audit your own local quantitative research lab with `$0/mo` software rent forever — standalone or scaffolded by TradeLocal Desktop. See [`lab_kit/README.md`](lab_kit/README.md) for quickstart commands, the `ai_execution: false` boundary, and ToS-safe read-only Local MCP setup (zero consumer AI OAuth token proxying).
 
 Contact: `TradeLocal.ai <hello@tradelocal.ai>`.

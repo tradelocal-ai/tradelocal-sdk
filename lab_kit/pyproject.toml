@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tradelocal-lab-kit"
+version = "1.0.0"
+description = "Open-source MIT quantitative research factory, deterministic audit engine, and risk cage compatible with TradeLocal.ai ($0 software rent forever, ai_execution: false)."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [{ name = "TradeLocal.ai Contributors" }]
+keywords = ["trading", "backtesting", "risk-management", "sqlite", "mcp", "tradelocal"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Financial and Insurance Industry",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+]
+# Core kit runs on pure Python 3.11+ standard library only.
+dependencies = []
+
+[project.optional-dependencies]
+analytics = [
+  "numpy>=1.26",
+  "pandas>=2.1",
+  "pyarrow>=15.0",
+]
+providers = [
+  "alpaca-py>=0.21",
+  "databento>=0.40",
+  "yfinance>=0.2.40",
+]
+dev = [
+  "pytest>=8.0",
+]
+
+[project.urls]
+Homepage = "https://tradelocal.ai"
+Repository = "https://github.com/tradelocal-ai/tradelocal-sdk"
+
+[tool.setuptools]
+packages = []

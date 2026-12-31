@@ -1,0 +1,50 @@
+{
+  "schema_version": "1.0.0",
+  "lab_name": "{{LAB_NAME}}",
+  "tier": "{{TIER}}",
+  "ai_execution": false,
+  "mode": "paper",
+  "status": "PAUSED",
+  "remote_pause_requested": false,
+  "starting_equity_usd": 10000.0,
+  "daily_loss_kill_switch_pct": -1.5,
+  "max_drawdown_pct": 15.0,
+  "paper_min_days": 30,
+  "sgov_sweep_enabled": true,
+  "sgov_symbol": "SGOV",
+  "cash_buffer_pct": 0.02,
+  "heartbeat_interval_seconds": 300,
+  "database_path": "data/trading.db",
+  "risk_limits": {
+    "max_daily_loss_pct": 0.015,
+    "max_drawdown_pct": 0.15,
+    "max_gross_leverage": 1.0,
+    "max_single_symbol_weight_pct": 0.5,
+    "min_slippage_bps": 2.0,
+    "min_commission_bps": 0.5,
+    "max_starter_allocation_pct": 0.05,
+    "max_small_account_starter_pct": 0.2,
+    "small_account_threshold_usd": 25000.0,
+    "max_small_account_starter_worst_day_pct": 0.0035,
+    "paper_min_days": 30
+  },
+  "sentinel": {
+    "macro_calendar_path": "data/macro_calendar.sample.json",
+    "vix_pause_threshold": 35.0,
+    "vix_1d_spike_pct_threshold": 35.0,
+    "vix_vix3m_backwardation_warn": 1.05,
+    "max_spread_bps": 10.0,
+    "last_check_utc": null,
+    "last_status": "OFFLINE",
+    "last_pause_reason": "",
+    "last_paused_by": ""
+  },
+  "data_provider": {
+    "cache_dir": "data/cache",
+    "default_equity_provider": "alpaca_free",
+    "alpaca_feed": "iex",
+    "databento_max_auto_cost_usd": 0.0,
+    "notes": "Read provider keys strictly from environment variables or an explicit --secrets-json path. Zero secrets belong in this file."
+  },
+  "sleeves": []
+}

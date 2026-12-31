@@ -1,0 +1,69 @@
+{
+  "schema_version": "1.0.0",
+  "name": "tradelocal-lab-kit",
+  "version": "1.0.0",
+  "license": "MIT",
+  "ai_execution": false,
+  "oauth_proxy_allowed": false,
+  "tradelocal_software_monthly_usd": 0.0,
+  "python_requires": ">=3.11",
+  "stdlib_core_only": true,
+  "placeholders": [
+    "{{LAB_NAME}}",
+    "{{STARTING_EQUITY_USD}}",
+    "{{DAILY_LOSS_PCT}}",
+    "{{MAX_DRAWDOWN_PCT}}",
+    "{{PAPER_MIN_DAYS}}",
+    "{{SGOV_SWEEP}}",
+    "{{TIER}}"
+  ],
+  "tiers": [
+    {
+      "id": "starter_free",
+      "label": "Starter Free ($0/mo)",
+      "monthly_data_estimate_usd": 0.0,
+      "providers": ["alpaca_free", "public_macro", "public_crypto"],
+      "notes": "Ideal for learning, running the calibration fixture, and 30-day paper testing ETF sleeves."
+    },
+    {
+      "id": "multi_asset",
+      "label": "Multi-Asset Research ($10-$29/mo optional)",
+      "monthly_data_estimate_usd": 10.0,
+      "providers": ["alpaca_free", "tiingo", "public_macro", "public_crypto"],
+      "notes": "Adds longer corporate-action-adjusted daily equity and ETF histories."
+    },
+    {
+      "id": "institutional_data",
+      "label": "Extended History & Futures (metered + starter credit)",
+      "monthly_data_estimate_usd": 79.0,
+      "providers": ["alpaca_free", "tiingo", "polygon_massive", "databento_cme"],
+      "notes": "Adds survivorship-free equities and metered CME futures pulls (cost-preview guarded; $125 Databento starter credit)."
+    }
+  ],
+  "files": [
+    { "path": "LICENSE", "category": "legal", "description": "MIT License (TradeLocal.ai Contributors)" },
+    { "path": "README.md", "category": "docs", "description": "Trader-friendly standalone & TradeLocal Desktop setup guide" },
+    { "path": "pyproject.toml", "category": "packaging", "description": "Python 3.11+ package metadata with optional analytics/provider extras" },
+    { "path": "requirements.txt", "category": "packaging", "description": "Zero-dependency core note and optional pip extras" },
+    { "path": "CONSTITUTION.md", "category": "governance", "description": "Lab constitution template with setup placeholders and ai_execution: false" },
+    { "path": "agents/README.md", "category": "agents", "description": "Multi-agent workflow guide and ToS-safe AI usage policy" },
+    { "path": "agents/hypothesis_architect.md", "category": "agents", "description": "Plain-English falsifiable hypothesis design prompt (<= 3 rules)" },
+    { "path": "agents/builder_coder.md", "category": "agents", "description": "Causal deterministic strategy implementation prompt" },
+    { "path": "agents/adversarial_auditor.md", "category": "agents", "description": "PnL-blind code audit & statistical stress-testing prompt" },
+    { "path": "agents/ic_chair.md", "category": "agents", "description": "1-page Investment Committee memo synthesizer prompt" },
+    { "path": "agents/risk_sentinel.md", "category": "agents", "description": "One-way ACTIVE -> PAUSED macro & volatility risk watchdog prompt" },
+    { "path": "audits/audit_engine.py", "category": "audits", "description": "Pure-stdlib AST anti-cheat code audit and DSR/walk-forward statistical gauntlet" },
+    { "path": "execution/config.template.json", "category": "execution", "description": "Default paper + PAUSED lab config compatible with TradeLocal Cockpit" },
+    { "path": "execution/risk_cage.py", "category": "execution", "description": "Deterministic risk cage enforcing kill-switch, max DD, SGOV sweep, typed RESUME, and ai_execution: false" },
+    { "path": "execution/sentinel.py", "category": "execution", "description": "VIX/VIX3M & macro calendar monitor with --dry-run, --json, and offline sample mode" },
+    { "path": "data/db_schema.py", "category": "data", "description": "Non-destructive TradeLocal-compatible SQLite schema initializer (5 core lab tables + support)" },
+    { "path": "data/market_data.py", "category": "data", "description": "Multi-provider Parquet/JSON market data adapter with Databento cost-preview guard" },
+    { "path": "data/cost_tracker.py", "category": "data", "description": "Cost & credit ledger showing $0/mo TradeLocal software, credits, SGOV offset, and scale hurdles" },
+    { "path": "data/mcp_bridge.py", "category": "data", "description": "Read-only stdio MCP helper for Claude Code, Codex, Gemini CLI, and Antigravity" },
+    { "path": "data/macro_calendar.sample.json", "category": "data", "description": "Educational sample macro release calendar fixture" },
+    { "path": "examples/calibration_sma_paper.py", "category": "examples", "description": "EDUCATIONAL CALIBRATION FIXTURE — paper-only synthetic SMA/IBS demo (NOT a live trading strategy)" },
+    { "path": "missions/MISSION_TEMPLATE.md", "category": "templates", "description": "Research mission mandate template" },
+    { "path": "hypotheses/HYP_TEMPLATE.md", "category": "templates", "description": "Falsifiable hypothesis specification template" },
+    { "path": "memos/MEMO_TEMPLATE.md", "category": "templates", "description": "1-page Investment Committee review memo template" }
+  ]
+}

@@ -1,0 +1,20 @@
+# TradeLocal Lab Kit — Dependencies
+#
+# Core kit (db_schema, risk_cage, sentinel, audit_engine, cost_tracker,
+# mcp_bridge, market_data JSON cache, and examples/calibration_sma_paper.py)
+# requires ZERO third-party packages — pure Python 3.11+ standard library only.
+#
+# Optional extras (uncomment only what you actually need):
+#
+# Parquet caching & vectorized DataFrame analytics:
+# numpy>=1.26
+# pandas>=2.1
+# pyarrow>=15.0
+#
+# Optional provider SDK clients:
+# alpaca-py>=0.21
+# databento>=0.40
+# yfinance>=0.2.40
+#
+# Local testing:
+# pytest>=8.0
