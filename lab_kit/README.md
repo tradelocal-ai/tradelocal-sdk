@@ -52,13 +52,14 @@ Optional packages (`numpy`, `pandas`, `pyarrow`, `alpaca-py`, `databento`, `yfin
 
 | Path | Purpose |
 | :--- | :--- |
-| `CONSTITUTION.md` | Binding lab governance template with setup-wizard placeholders (`{{LAB_NAME}}`, etc.) |
-| `agents/` | 5 anonymized multi-agent role prompts (`hypothesis_architect`, `builder_coder`, `adversarial_auditor`, `ic_chair`, `risk_sentinel`) |
+| `CONSTITUTION.md` | Binding North Star v2.5 lab governance template (R1–R5 Reality Gate, IS pre-screen, weekly OOS cap, Seat 6 live wall) |
+| `north_star.template.json` | Configurable starting capital, 3 capital tiers (`$10k–$25k` / `$25k–$100k` / `$100k+`), fee model, and `auto_promote_to_stage_2_live: false` |
+| `agents/` | 7 universal North Star v2.5 role prompts (`north_star_strategist`, `hypothesis_architect`, `builder_coder`, `adversarial_auditor`, `stress_tester`, `ic_chair`, `risk_sentinel`) |
 | `audits/audit_engine.py` | Deterministic AST anti-cheat code audit (`--mode code`) & pure-stdlib DSR/walk-forward/cost-stress gauntlet (`--mode stat`) |
 | `execution/config.template.json` | Paper-safe, `PAUSED` default cockpit config (`ai_execution: false`, `-1.5%` daily kill-switch, `15%` max DD, `30` paper min days, `SGOV` sweep) |
 | `execution/risk_cage.py` | Deterministic kill-switch, drawdown halt, position cap, `SGOV` sweep allocator, `remote_pause_requested`, typed `RESUME`, and AI-origin blocker |
 | `execution/sentinel.py` | VIX/VIX3M term-structure & macro calendar monitor with `--dry-run`, `--json`, and offline sample mode |
-| `data/db_schema.py` | Non-destructive SQLite schema initializer (`algo_sleeves`, `algo_sleeve_targets`, `algo_net_orders`, `algo_risk_events`, `algo_heartbeats`) |
+| `data/db_schema.py` | Non-destructive SQLite schema initializer (`algo_*` tables + North Star v2.5 `lab_runs`, `lab_knowledge`, `lab_knowledge_fts`, `lab_research_papers`, `lab_oos_queue`, `lab_oos_unseals`) |
 | `data/market_data.py` | Multi-provider adapter (Alpaca Free, Tiingo, Polygon/Massive, Databento CME with cost-preview guard, public macro/crypto) |
 | `data/cost_tracker.py` | `data/cost_ledger.json` tracker (`tradelocal_software_monthly_usd: 0.0`, credit pools, budget meter, `SGOV` yield offset, scale hurdle table) |
 | `data/mcp_bridge.py` | Read-only stdio MCP helper delegating to `tradelocal.py mcp --db <lab>/data/trading.db --privacy-r-only` |

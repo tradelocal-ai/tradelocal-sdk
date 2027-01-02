@@ -44,11 +44,36 @@ def _make_config(tmp_path: Path, **overrides) -> Path:
 def test_manifest_and_constitution_placeholders() -> None:
     manifest = json.loads((LAB_KIT / "lab_kit_manifest.json").read_text(encoding="utf-8"))
     assert manifest["license"] == "MIT"
+    assert manifest["version"] == "2.5.0"
     assert manifest["ai_execution"] is False
+    assert manifest["auto_promote_to_stage_2_live"] is False
     assert manifest["oauth_proxy_allowed"] is False
     assert manifest["tradelocal_software_monthly_usd"] == 0.0
     for entry in manifest["files"]:
         assert (LAB_KIT / entry["path"]).is_file(), f"Missing manifest file: {entry['path']}"
+
+    # Verify North Star v2.5 template structure & hard locks
+    ns = json.loads((LAB_KIT / "north_star.template.json").read_text(encoding="utf-8"))
+    assert ns["north_star_version"] == "2.5.0"
+    assert ns["starting_equity_usd"] == 10000.0
+    assert ns["ai_execution"] is False
+    assert len(ns["capital_tiers"]) == 3
+    assert ns["automation_policy"]["auto_promote_to_stage_1_paper"] is True
+    assert ns["automation_policy"]["auto_promote_to_stage_2_live"] is False
+    assert ns["automation_policy"]["ai_execution"] is False
+    assert ns["automation_policy"]["max_oos_unseals_per_week"] == 5
+
+    # Verify all 7 North Star agent prompts exist
+    for agent_file in (
+        "north_star_strategist.md",
+        "hypothesis_architect.md",
+        "builder_coder.md",
+        "adversarial_auditor.md",
+        "stress_tester.md",
+        "ic_chair.md",
+        "risk_sentinel.md",
+    ):
+        assert (LAB_KIT / "agents" / agent_file).is_file()
 
     constitution = (LAB_KIT / "CONSTITUTION.md").read_text(encoding="utf-8")
     for placeholder in (
@@ -62,6 +87,10 @@ def test_manifest_and_constitution_placeholders() -> None:
     ):
         assert placeholder in constitution
     assert "ai_execution: false" in constitution
+    assert "QUEUED_FOR_OOS" in constitution
+    assert "R1" in constitution and "R5" in constitution
+    assert "REFINE" in constitution and "PIVOT" in constitution
+    assert "auto_promote_to_stage_2_live: false" in constitution
 
 
 def test_db_schema_fresh_and_coexistence(tmp_path: Path) -> None:
@@ -76,12 +105,46 @@ def test_db_schema_fresh_and_coexistence(tmp_path: Path) -> None:
         "algo_net_orders",
         "algo_risk_events",
         "algo_heartbeats",
+        "lab_runs",
+        "lab_knowledge",
+        "lab_knowledge_fts",
+        "lab_research_papers",
+        "lab_oos_queue",
+        "lab_oos_unseals",
     }
     assert expected.issubset(set(res["tables"]))
 
-    # Verify CHECK constraint blocks ai_execution != 0
+    # Re-running init_lab_db must be 100% idempotent
+    res_again = init_lab_db(fresh_db, account_label="Fresh Lab", starting_equity=25000.0)
+    assert res_again["ok"] is True
+    assert expected.issubset(set(res_again["tables"]))
+
+    # Verify lab_knowledge FTS5 sync trigger & lab_runs ai_execution CHECK constraint
     conn = sqlite3.connect(fresh_db)
     try:
+        conn.execute(
+            """
+            INSERT INTO lab_knowledge (
+                hyp_id, algo_id, mechanism_family, outcome, signal_verdict,
+                principle, failure_diagnosis, next_experiment_cue, created_at_utc
+            ) VALUES (
+                'HYP_001', 'ALGO_TEST', 'momentum', 'ARCHIVED_IS_FAIL', 'PROMISING_NEEDS_REFINEMENT',
+                'Gross edge positive but turnover drag too high', 'High rt cost', 'Extend holding window',
+                '2027-01-01T00:00:00Z'
+            )
+            """
+        )
+        fts_hits = conn.execute(
+            "SELECT hyp_id FROM lab_knowledge_fts WHERE lab_knowledge_fts MATCH 'turnover'"
+        ).fetchall()
+        assert fts_hits == [("HYP_001",)]
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                """
+                INSERT INTO lab_runs (run_id, hyp_id, ai_execution, started_at_utc)
+                VALUES ('run_bad', 'HYP_001', 1, '2027-01-01T00:00:00Z')
+                """
+            )
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(
                 """

@@ -1,0 +1,83 @@
+{
+  "schema_version": "2.5.0",
+  "north_star_version": "2.5.0",
+  "lab_name": "{{LAB_NAME}}",
+  "tier": "{{TIER}}",
+  "starting_equity_usd": 10000.0,
+  "active_capital_tier": "tier_1",
+  "ai_execution": false,
+  "consumer_oauth_proxy_allowed": false,
+  "capital_tiers": [
+    {
+      "id": "tier_1",
+      "label": "Tier 1 ($10k–$25k)",
+      "min_equity_usd": 10000.0,
+      "max_equity_usd": 25000.0,
+      "max_position_notional_pct": 0.25,
+      "max_concurrent_algos": 4,
+      "min_fill_rate_pct": 80.0,
+      "max_drawdown_pct": 15.0,
+      "daily_kill_switch_pct": -1.5,
+      "notes": "Focus on liquid ETFs and spot markets where discrete share sizing and ticket minimums preserve edge."
+    },
+    {
+      "id": "tier_2",
+      "label": "Tier 2 ($25k–$100k)",
+      "min_equity_usd": 25000.0,
+      "max_equity_usd": 100000.0,
+      "max_position_notional_pct": 0.2,
+      "max_concurrent_algos": 6,
+      "min_fill_rate_pct": 85.0,
+      "max_drawdown_pct": 15.0,
+      "daily_kill_switch_pct": -1.5,
+      "notes": "Expand multi-algo diversification across equities, ETFs, spot crypto, and smaller contract sizing."
+    },
+    {
+      "id": "tier_3",
+      "label": "Tier 3 ($100k+)",
+      "min_equity_usd": 100000.0,
+      "max_equity_usd": null,
+      "max_position_notional_pct": 0.15,
+      "max_concurrent_algos": 10,
+      "min_fill_rate_pct": 90.0,
+      "max_drawdown_pct": 15.0,
+      "daily_kill_switch_pct": -1.5,
+      "notes": "Multi-asset portfolio scaling with strict correlation caps and conservative liquidity slippage."
+    }
+  ],
+  "fee_model": {
+    "preset": "retail_conservative",
+    "spot_equities_commission_bps": 0.5,
+    "spot_equities_slippage_bps": 2.0,
+    "spot_equities_min_ticket_usd": 0.0,
+    "spot_crypto_commission_bps": 5.0,
+    "spot_crypto_slippage_bps": 10.0,
+    "futures_commission_bps": 0.1,
+    "futures_slippage_bps": 0.5,
+    "stress_multipliers": [2.0, 3.0]
+  },
+  "reality_gate": {
+    "version": "2.5.0",
+    "r1_capital_sizing_and_lot_floor": {
+      "enabled": true,
+      "description": "Every order must clear realistic share/contract increments and minimum notional at starting_equity_usd."
+    },
+    "r2_min_fill_rate_pct": 80.0,
+    "r3_min_gross_to_cost_ratio": 1.5,
+    "r4_max_discrete_drawdown_pct": 15.0,
+    "r5_min_paper_days": 30,
+    "r5_max_algo_correlation": 0.55
+  },
+  "automation_policy": {
+    "auto_promote_to_stage_1_paper": true,
+    "auto_promote_to_stage_2_live": false,
+    "ai_execution": false,
+    "paper_min_days": 30,
+    "max_oos_unseals_per_week": 5,
+    "max_concurrent_paper_algos": 6,
+    "is_prescreen_burns_oos": false,
+    "gross_vs_net_refine_loop": true,
+    "require_human_typed_resume": true,
+    "dead_end_registry_path": "audits/dead_end_registry.json"
+  }
+}
