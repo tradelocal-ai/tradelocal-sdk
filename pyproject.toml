@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tradelocal-sdk"
+version = "1.1.0"
+description = "Standalone MIT SDK, plugin validator, read-only MCP server, and zero-knowledge Sync v3 client for TradeLocal.ai (ai_execution: false)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "TradeLocal.ai", email = "hello@tradelocal.ai" }]
+keywords = ["tradelocal", "trading", "plugins", "mcp", "sync", "e2e-encryption"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: Security :: Cryptography",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://tradelocal.ai"
+Repository = "https://github.com/tradelocal-ai/tradelocal-sdk"
+
+[project.scripts]
+tradelocal-sdk = "tradelocal_sdk.__main__:main"
+tradelocal-sync = "tradelocal_sdk.sync_cli:main"
+
+[tool.setuptools.packages.find]
+include = ["tradelocal_sdk*"]
+
+[tool.setuptools.package-data]
+tradelocal_sdk = ["ta.mjs"]

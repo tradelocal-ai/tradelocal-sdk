@@ -96,6 +96,38 @@ All 3 showcase Local Agents are pure Tier A declarative JSON specs safe under **
 
 ---
 
+## Headless Sync Pusher (`tradelocal-sync`)
+
+Zero-dependency (Python 3.11+ stdlib only) client-side `TL-E2E-v1` pusher for self-hosted bots and 24/7 VPS runners. Encrypts every `full_vault` row (`account`, `position`, `trade`, `plugin_summary`) and cold blob locally before upload, enforces `ai_execution: false`, strips volatile MTM price ticks, suppresses sub-`$1.00` dust and duplicate closing fills, and respects Airplane Mode (`TRADELOCAL_AIRPLANE_MODE=1`).
+
+```bash
+export TRADELOCAL_DEVICE_TOKEN="tlbot_..."
+export TRADELOCAL_E2E_PASSPHRASE="your-sync-passphrase"
+
+# Validate, compact, and dry-run without sending network traffic
+tradelocal-sync push --input snapshot.json --plugin-id my-bot --dry-run --json
+
+# Push encrypted durable rows (+ content-addressed cold blobs) to Sync v3
+tradelocal-sync push --input snapshot.json --plugin-id my-bot --json
+
+# Check Sync v3 room status or verify local TL-E2E-v1 round-trip
+tradelocal-sync status --json
+tradelocal-sync encrypt-check --input snapshot.json --json
+```
+
+```python
+from tradelocal_sdk import TradeLocalSyncClient
+
+client = TradeLocalSyncClient(
+    relay_url="https://tradelocal.ai",
+    device_token="tlbot_...",
+    e2e_passphrase="your-sync-passphrase",
+)
+result = client.push_snapshot(snapshot_dict, plugin_id="my-bot")
+```
+
+---
+
 ## TradeLocal Lab Kit (`lab_kit/`)
 
 Build and audit your own local quantitative research lab with `$0/mo` software rent forever — standalone or scaffolded by TradeLocal Desktop. See [`lab_kit/README.md`](lab_kit/README.md) for quickstart commands, the `ai_execution: false` boundary, and ToS-safe read-only Local MCP setup (zero consumer AI OAuth token proxying).

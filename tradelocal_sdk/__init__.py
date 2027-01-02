@@ -7,6 +7,9 @@ __all__ = [
     "CANONICAL_PLUGIN_SOCKETS",
     "PLUGIN_HOOK_SLOTS",
     "SLOT_ALIASES",
+    "TradeLocalSyncClient",
+    "decrypt_envelope",
+    "encrypt_envelope",
     "normalize_socket_slot",
     "validate_agent_spec",
     "validate_alert_spec",
@@ -48,4 +51,12 @@ def __getattr__(name: str):
         from tradelocal_sdk import tester
 
         return tester.test_plugin
+    if name == "TradeLocalSyncClient":
+        from tradelocal_sdk import sync_client
+
+        return sync_client.TradeLocalSyncClient
+    if name in {"encrypt_envelope", "decrypt_envelope"}:
+        from tradelocal_sdk import e2e_crypto
+
+        return getattr(e2e_crypto, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
